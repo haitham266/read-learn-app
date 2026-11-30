@@ -220,6 +220,7 @@ class _ReaderState extends State<ReaderScreen> {
   final sp = Speaker();
   final ctl = ItemScrollController();
   int gen = 0;
+  int resumeAt = 0;
 
   @override
   void initState() {
@@ -247,17 +248,21 @@ class _ReaderState extends State<ReaderScreen> {
 
   Future<void> play() async {
     if (paras.isEmpty) return;
-    setState(() { playing = true; hs = -1; he = -1; });
-    await sp.speak(_plain(paras[idx]), s.speed);
+    final t = _plain(paras[idx]);
+    if (resumeAt >= t.length) resumeAt = 0;
+    setState(() { playing = true; hs = resumeAt > 0 ? resumeAt : -1; he = -1; });
+    await sp.speak(t, s.speed, from: resumeAt);
   }
 
   Future<void> pause() async {
+    if (hs >= 0) resumeAt = hs;
     setState(() => playing = false);
     await sp.stop();
   }
 
   void goTo(int i, {bool speak = false}) {
     if (i < 0 || i >= paras.length) return;
+    resumeAt = 0;
     setState(() { idx = i; hs = -1; he = -1; });
     s.setPos(widget.book.id, i);
     if (ctl.isAttached) ctl.scrollTo(index: i, duration: const Duration(milliseconds: 350), alignment: 0.05);
@@ -280,6 +285,7 @@ class _ReaderState extends State<ReaderScreen> {
       context: context,
       backgroundColor: C.card,
       isScrollControlled: true,
+      useSafeArea: true,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(26))),
       builder: (_) => Directionality(textDirection: TextDirection.rtl, child: WordCard(state: s, word: w, speaker: sp)),
     );
@@ -298,7 +304,7 @@ class _ReaderState extends State<ReaderScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final speeds = [0.75, 1.0, 1.25, 1.5];
+    final speeds = [0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.2];
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.book.title, maxLines: 1, overflow: TextOverflow.ellipsis, textDirection: TextDirection.ltr, style: const TextStyle(fontFamily: _enFont, fontSize: 15, fontWeight: FontWeight.bold)),
@@ -347,13 +353,29 @@ class _ReaderState extends State<ReaderScreen> {
                 child: SafeArea(
                   top: false,
                   child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-                    TextButton(
-                      onPressed: () {
-                        final n = speeds[(speeds.indexOf(s.speed) + 1) % speeds.length];
-                        s.setSpeed(n);
-                        if (playing) play();
+                    PopupMenuButton<double>(
+                      tooltip: 'سرعة القراءة',
+                      initialValue: s.speed,
+                      onSelected: (v) {
+                        s.setSpeed(v);
+                        if (playing) { if (hs >= 0) resumeAt = hs; play(); }
                       },
-                      child: Text('${s.speed}×', style: const TextStyle(fontWeight: FontWeight.bold, color: C.teal)),
+                      itemBuilder: (_) => speeds.map((v) => PopupMenuItem(value: v, child: Text(v == 1.0 ? 'عادية (1.0×)' : '${v}×', style: TextStyle(fontWeight: v == s.speed ? FontWeight.bold : FontWeight.normal)))).toList(),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(border: Border.all(color: C.line), borderRadius: BorderRadius.circular(12)),
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          const Icon(Icons.speed, color: C.teal, size: 20),
+                          const SizedBox(width: 4),
+                          Text('${s.speed}×', style: const TextStyle(fontWeight: FontWeight.bold, color: C.teal)),
+                        ]),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'إعادة الفقرة من البداية',
+                      icon: const Icon(Icons.replay, size: 28),
+                      color: C.teal,
+                      onPressed: () { resumeAt = 0; play(); },
                     ),
                     IconButton(icon: const Icon(Icons.skip_next, size: 30), color: C.teal, onPressed: () => goTo(idx + 1)),
                     InkWell(
@@ -453,6 +475,7 @@ class WordCard extends StatefulWidget {
 class _WordCardState extends State<WordCard> {
   String meaning = '';
   bool loading = true;
+  bool failed = false;
   late final String w = normWord(widget.word);
 
   @override
@@ -460,21 +483,27 @@ class _WordCardState extends State<WordCard> {
     super.initState();
     final e = widget.state.words[w];
     if (e != null && e.meaning.isNotEmpty) { meaning = e.meaning; loading = false; }
-    else {
-      widget.state.translate(w).then((t) { if (mounted) setState(() { meaning = t; loading = false; }); });
-    }
+    else { _fetch(); }
+  }
+
+  void _fetch() {
+    setState(() { loading = true; failed = false; });
+    widget.state.translate(w).then((t) {
+      if (!mounted) return;
+      setState(() { loading = false; failed = t == null; meaning = t ?? ''; });
+    });
   }
 
   void _mark(String st) {
-    widget.state.mark(w, widget.state.ipaOf(w), meaning, st);
+    widget.state.mark(w, widget.state.ipaOf(w), meaning.split('\n').first, st);
     Navigator.pop(context);
   }
 
   @override
   Widget build(BuildContext context) {
     final ipa = widget.state.ipaOf(w);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(22, 18, 22, 26),
+    return SafeArea(child: SingleChildScrollView(child: Padding(
+      padding: const EdgeInsets.fromLTRB(22, 18, 22, 28),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         Container(width: 44, height: 4, decoration: BoxDecoration(color: C.line, borderRadius: BorderRadius.circular(2))),
         const SizedBox(height: 18),
@@ -495,24 +524,38 @@ class _WordCardState extends State<WordCard> {
           decoration: BoxDecoration(color: C.paper, borderRadius: BorderRadius.circular(16)),
           child: loading
               ? const Center(child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)))
-              : Text(meaning, textAlign: TextAlign.center, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: C.tealDark)),
+              : failed
+                  ? Column(children: [
+                      const Text('تعذّرت الترجمة', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: C.tealDark)),
+                      const SizedBox(height: 4),
+                      Text(widget.state.lastError, maxLines: 3, overflow: TextOverflow.ellipsis, textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 10, color: C.muted)),
+                      const SizedBox(height: 8),
+                      OutlinedButton.icon(onPressed: _fetch, icon: const Icon(Icons.refresh), label: const Text('إعادة المحاولة')),
+                    ])
+                  : Column(children: [
+                      Text(meaning.split('\n').first, textAlign: TextAlign.center, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: C.tealDark)),
+                      if (meaning.contains('\n')) ...[
+                        const SizedBox(height: 8),
+                        Text(meaning.split('\n').sublist(1).join(' '), textAlign: TextAlign.center, style: const TextStyle(fontSize: 16, color: C.muted)),
+                      ],
+                    ]),
         ),
         const SizedBox(height: 18),
         Row(children: [
           Expanded(child: FilledButton(
             style: FilledButton.styleFrom(backgroundColor: C.teal, padding: const EdgeInsets.symmetric(vertical: 14)),
-            onPressed: loading ? null : () => _mark('known'),
+            onPressed: (loading || failed) ? null : () => _mark('known'),
             child: const Text('أعرف', style: TextStyle(fontSize: 16)),
           )),
           const SizedBox(width: 12),
           Expanded(child: FilledButton(
             style: FilledButton.styleFrom(backgroundColor: C.gold, padding: const EdgeInsets.symmetric(vertical: 14)),
-            onPressed: loading ? null : () => _mark('learning'),
+            onPressed: (loading || failed) ? null : () => _mark('learning'),
             child: const Text('أتعلم', style: TextStyle(fontSize: 16)),
           )),
         ]),
       ]),
-    );
+    )));
   }
 }
 

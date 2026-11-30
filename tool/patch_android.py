@@ -1,7 +1,9 @@
 import re, os
 man = 'android/app/src/main/AndroidManifest.xml'
 t = open(man, encoding='utf8').read()
-t = t.replace('<application', '<uses-permission android:name="android.permission.INTERNET"/>\n    <application', 1)
+if 'android.permission.INTERNET' not in t:
+    t = re.sub(r'(<manifest[^>]*>)', r'\1\n    <uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>', t, count=1)
+assert 'android.permission.INTERNET' in t
 t = re.sub(r'android:label="[^"]*"', 'android:label="اقرأ وتعلّم"', t, count=1)
 q = '<queries><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries>'
 if '<queries>' in t:
@@ -86,3 +88,14 @@ fix = '''subprojects {
 i = r.index('subprojects {')
 r = r[:i] + fix + r[i:]
 open(rb, 'w', encoding='utf8').write(r)
+
+# launcher icon
+import shutil, glob
+res = 'android/app/src/main/res'
+for dd in glob.glob(res + '/mipmap-anydpi*'):
+    shutil.rmtree(dd)
+for dd in glob.glob('tool/icons/mipmap-*'):
+    dst = os.path.join(res, os.path.basename(dd))
+    os.makedirs(dst, exist_ok=True)
+    shutil.copy(dd + '/ic_launcher.png', dst + '/ic_launcher.png')
+print('MANIFEST:', open(man, encoding='utf8').read()[:600])

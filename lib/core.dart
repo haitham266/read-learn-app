@@ -135,7 +135,7 @@ class AppState extends ChangeNotifier {
   Map<String, String> ipa = {};
   Map<String, String> cache = {};
   String? lastBook;
-  double speed = 1.0;
+  double speed = 0.7;
   double fontSize = 19;
   bool ready = false;
 
@@ -151,7 +151,7 @@ class AppState extends ChangeNotifier {
     for (final w in ws) { final e = WordEntry.fromJson(w); words[e.word] = e; }
     cache = Map<String, String>.from(jsonDecode(prefs.getString('cache') ?? '{}'));
     lastBook = prefs.getString('last');
-    speed = prefs.getDouble('speed') ?? 1.0;
+    speed = prefs.getDouble('speed2') ?? 0.7;
     fontSize = prefs.getDouble('fs') ?? 19;
     ready = true;
     notifyListeners();
@@ -203,7 +203,7 @@ class AppState extends ChangeNotifier {
     prefs.setString('last', id);
   }
 
-  void setSpeed(double s) { speed = s; prefs.setDouble('speed', s); notifyListeners(); }
+  void setSpeed(double s) { speed = s; prefs.setDouble('speed2', s); notifyListeners(); }
   void setFont(double s) { fontSize = s; prefs.setDouble('fs', s); notifyListeners(); }
 
   void _saveWords() => prefs.setString('words', jsonEncode(words.values.map((e) => e.toJson()).toList()));
@@ -216,23 +216,68 @@ class AppState extends ChangeNotifier {
   bool isKnown(String w) => words[normWord(w)]?.status == 'known';
   List<WordEntry> byStatus(String s) => words.values.where((e) => e.status == s).toList();
 
-  Future<String> translate(String word) async {
+  String lastError = '';
+  String _clean(String t) => t.replaceAll(RegExp(r'[\u200e\u200f\u202a-\u202e]'), '').trim();
+
+  /// Returns "main\nalt1 • alt2" or null when every source failed.
+  Future<String?> translate(String word) async {
     final k = normWord(word);
-    if (cache.containsKey(k)) return cache[k]!;
+    if (cache.containsKey(k) && cache[k]!.isNotEmpty && !cache[k]!.contains('تعذّر')) return cache[k]!;
+    final q = Uri.encodeQueryComponent(k);
+    final errs = <String>[];
+    String? res;
+    // 1) Google (dictionary: main meaning + alternatives)
     try {
       final r = await http
-          .get(Uri.parse('https://api.mymemory.translated.net/get?q=${Uri.encodeQueryComponent(k)}&langpair=en|ar'))
-          .timeout(const Duration(seconds: 12));
-      final j = jsonDecode(utf8.decode(r.bodyBytes));
-      var t = (j['responseData']['translatedText'] ?? '').toString();
-      t = t.replaceAll(RegExp(r'[\u200e\u200f\u202a-\u202e]'), '').trim();
-      if (t.isEmpty) return 'لا توجد ترجمة';
-      cache[k] = t;
-      prefs.setString('cache', jsonEncode(cache));
-      return t;
-    } catch (_) {
-      return 'تعذّرت الترجمة، تأكد من الإنترنت';
+          .get(Uri.parse('https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=ar&dt=t&dt=bd&q=$q'),
+              headers: {'User-Agent': 'Mozilla/5.0'})
+          .timeout(const Duration(seconds: 10));
+      if (r.statusCode != 200) throw 'HTTP ${r.statusCode}';
+      final j = jsonDecode(utf8.decode(r.bodyBytes)) as List;
+      var main = '';
+      for (final seg in (j[0] as List)) { main += (seg[0] ?? '').toString(); }
+      main = _clean(main);
+      final alts = <String>[];
+      if (j.length > 1 && j[1] is List) {
+        for (final pos in (j[1] as List)) {
+          for (final w in (pos[1] as List)) {
+            final a = _clean(w.toString());
+            if (a.isNotEmpty && a != main && !alts.contains(a) && alts.length < 4) alts.add(a);
+          }
+        }
+      }
+      if (main.isNotEmpty) res = alts.isEmpty ? main : '$main\n${alts.join(' • ')}';
+    } catch (e) { errs.add('g1:$e'); }
+    // 2) Google (second endpoint)
+    if (res == null) {
+      try {
+        final r = await http
+            .get(Uri.parse('https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=en&tl=ar&q=$q'))
+            .timeout(const Duration(seconds: 10));
+        if (r.statusCode != 200) throw 'HTTP ${r.statusCode}';
+        final j = jsonDecode(utf8.decode(r.bodyBytes));
+        final t = _clean((j is List ? (j[0] is List ? j[0][0] : j[0]) : '').toString());
+        if (t.isNotEmpty) res = t;
+      } catch (e) { errs.add('g2:$e'); }
     }
+    // 3) MyMemory
+    if (res == null) {
+      try {
+        final r = await http
+            .get(Uri.parse('https://api.mymemory.translated.net/get?q=$q&langpair=en|ar'))
+            .timeout(const Duration(seconds: 10));
+        final j = jsonDecode(utf8.decode(r.bodyBytes));
+        final t = _clean((j['responseData']['translatedText'] ?? '').toString());
+        if (t.isNotEmpty) res = t;
+      } catch (e) { errs.add('mm:$e'); }
+    }
+    if (res == null) {
+      lastError = errs.join(' | ');
+      return null;
+    }
+    cache[k] = res;
+    prefs.setString('cache', jsonEncode(cache));
+    return res;
   }
 
   static const ch = MethodChannel('readlearn/pdf');
@@ -268,18 +313,21 @@ class Speaker {
   void Function(int start, int end)? onWord;
   VoidCallback? onDone;
   bool _inited = false;
+  int base = 0;
   Future<void> init() async {
     if (_inited) return;
     _inited = true;
     await tts.setLanguage('en-US');
-    tts.setProgressHandler((text, start, end, word) { onWord?.call(start, end); });
+    tts.setProgressHandler((text, start, end, word) { onWord?.call(start + base, end + base); });
     tts.setCompletionHandler(() { onDone?.call(); });
     tts.setErrorHandler((m) {});
   }
-  Future<void> speak(String t, double speed) async {
+  /// Speaks [t] starting at character [from]. speed 1.0 = normal voice speed.
+  Future<void> speak(String t, double speed, {int from = 0}) async {
     await init();
-    await tts.setSpeechRate((0.5 * speed).clamp(0.2, 0.9));
-    await tts.speak(t);
+    base = from.clamp(0, t.length);
+    await tts.setSpeechRate((0.5 * speed).clamp(0.15, 0.9));
+    await tts.speak(t.substring(base));
   }
   Future<void> stop() async { await tts.stop(); }
 }
