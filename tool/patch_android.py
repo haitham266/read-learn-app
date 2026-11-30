@@ -69,3 +69,20 @@ s = open(g, encoding='utf8').read()
 import re as _re
 s = _re.sub(r'(buildTypes\s*\{\s*release\s*\{)', r'\1\n            isMinifyEnabled = false\n            isShrinkResources = false', s, count=1)
 open(g, 'w', encoding='utf8').write(s)
+
+rb = 'android/build.gradle.kts'
+r = open(rb, encoding='utf8').read()
+fix = '''subprojects {
+    afterEvaluate {
+        if (project.hasProperty("android")) {
+            project.extensions.configure<com.android.build.gradle.BaseExtension>("android") {
+                compileSdkVersion(36)
+            }
+        }
+    }
+}
+
+'''
+i = r.index('subprojects {')
+r = r[:i] + fix + r[i:]
+open(rb, 'w', encoding='utf8').write(r)
