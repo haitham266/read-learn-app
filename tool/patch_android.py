@@ -64,3 +64,8 @@ class MainActivity : FlutterActivity() {
     }
 }
 ''')
+
+s = open(g, encoding='utf8').read()
+import re as _re
+s = _re.sub(r'(buildTypes\s*\{\s*release\s*\{)', r'\1\n            isMinifyEnabled = false\n            isShrinkResources = false', s, count=1)
+open(g, 'w', encoding='utf8').write(s)
