@@ -1,0 +1,285 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_tts/flutter_tts.dart';
+import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class C {
+  static const paper = Color(0xFFF6EFDF);
+  static const card = Color(0xFFFFFBF1);
+  static const ink = Color(0xFF1E2A32);
+  static const teal = Color(0xFF1F5C5B);
+  static const tealDark = Color(0xFF143F3F);
+  static const gold = Color(0xFFC98A2B);
+  static const goldSoft = Color(0xFFF4D9A6);
+  static const line = Color(0xFFE2D6BA);
+  static const muted = Color(0xFF6B756F);
+}
+
+ThemeData buildTheme() => ThemeData(
+      useMaterial3: true,
+      scaffoldBackgroundColor: C.paper,
+      colorScheme: ColorScheme.fromSeed(seedColor: C.teal, primary: C.teal, surface: C.card),
+      fontFamily: 'NotoSansArabic',
+      fontFamilyFallback: const ['NotoSans'],
+      appBarTheme: const AppBarTheme(
+          backgroundColor: C.paper, foregroundColor: C.ink, elevation: 0, centerTitle: false),
+    );
+
+class Book {
+  final String id, title, author, category, categoryEn, license, licenseUrl, source;
+  final int words;
+  final bool upload;
+  final String? path;
+  Book(this.id, this.title, this.author, this.category, this.categoryEn, this.license,
+      this.licenseUrl, this.source, this.words, this.upload, this.path);
+  factory Book.fromJson(Map<String, dynamic> j) => Book(
+      j['id'], j['title'], j['author'] ?? '', j['category'] ?? 'كتبي', j['categoryEn'] ?? '',
+      j['license'] ?? '', j['licenseUrl'] ?? '', j['source'] ?? '', j['words'] ?? 0,
+      j['upload'] == true, j['path']);
+  Map<String, dynamic> toJson() => {
+        'id': id, 'title': title, 'author': author, 'category': category,
+        'categoryEn': categoryEn, 'license': license, 'licenseUrl': licenseUrl,
+        'source': source, 'words': words, 'upload': upload, 'path': path
+      };
+}
+
+final wordRe = RegExp(r"[A-Za-z][A-Za-z'’\-]*");
+
+String normWord(String w) {
+  var s = w.toLowerCase().replaceAll('’', "'");
+  s = s.replaceAll(RegExp(r"^[\-']+|[\-']+$"), '');
+  return s;
+}
+
+/// Port of the book cleaner, used for uploaded PDFs.
+List<String> cleanText(String raw) {
+  final pages = raw.split('\f').map((p) => p.split('\n').map((l) => l.trimRight()).toList()).toList();
+  String norm(String l) => l.trim().toLowerCase().replaceAll(RegExp(r'\d+'), '#');
+  final cnt = <String, int>{};
+  for (final p in pages) {
+    final ne = p.where((l) => l.trim().isNotEmpty).toList();
+    final edge = <String>[...ne.take(2), ...(ne.length > 2 ? ne.sublist(ne.length - 2) : [])];
+    for (final l in edge) { cnt[norm(l)] = (cnt[norm(l)] ?? 0) + 1; }
+  }
+  final thr = pages.length * 0.2 > 4 ? pages.length * 0.2 : 4;
+  final bad = cnt.entries.where((e) => e.value >= thr).map((e) => e.key).toSet();
+  final out = <String>[];
+  var cur = <String>[];
+  void flush() { if (cur.isNotEmpty) { out.add(cur.join(' ')); cur = []; } }
+  for (final p in pages) {
+    for (final l in p) {
+      var s = l.trim();
+      if (s.isEmpty) { flush(); continue; }
+      if (bad.contains(norm(s))) continue;
+      if (RegExp(r'^[\divxlcIVXLC\-–. ]{1,8}$').hasMatch(s)) continue;
+      if (RegExp(r'\.{4,}|(\. ){4,}').hasMatch(s)) { flush(); continue; }
+      s = s.replaceAll('\u00ad', '').replaceAll('\ufb01', 'fi').replaceAll('\ufb02', 'fl');
+      if (cur.isNotEmpty && cur.last.endsWith('-') && RegExp(r'^[a-z]').hasMatch(s)) {
+        cur[cur.length - 1] = cur.last.substring(0, cur.last.length - 1) + s;
+      } else { cur.add(s); }
+    }
+  }
+  flush();
+  final merged = <String>[];
+  for (final t in out) {
+    if (merged.isNotEmpty && !RegExp(r'[.!?:;"”)\]]$').hasMatch(merged.last) &&
+        RegExp(r'^[a-z]').hasMatch(t) && merged.last.length > 60) {
+      merged[merged.length - 1] = '${merged.last} $t';
+    } else { merged.add(t); }
+  }
+  final res = <String>[];
+  for (var t in merged) {
+    t = t.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final w = t.split(' ').where((x) => x.isNotEmpty).toList();
+    if (w.isEmpty) continue;
+    var sym = 0;
+    for (final ch in t.split('')) { if ('{}[]();=<>_\$\\|@#'.contains(ch)) sym++; }
+    if (w.length >= 3 && sym / t.length > 0.06) continue;
+    if (w.length <= 9 && !RegExp(r'[.!?,;:]$').hasMatch(t) && t.length < 80) {
+      if (w.length >= 2 && RegExp(r'^[A-Z]').hasMatch(t)) res.add('# $t');
+    } else if (w.length >= 5) {
+      res.addAll(chunk(t));
+    }
+  }
+  return res;
+}
+
+List<String> chunk(String t, [int mx = 420]) {
+  final sents = t.split(RegExp(r'(?<=[.!?])\s+(?=[A-Z“"(•])'));
+  final o = <String>[];
+  var cur = '';
+  for (final s in sents) {
+    if (cur.isNotEmpty && cur.length + s.length > mx) { o.add(cur); cur = s; }
+    else { cur = (cur.isEmpty ? s : '$cur $s'); }
+  }
+  if (cur.isNotEmpty) o.add(cur);
+  return o;
+}
+
+class WordEntry {
+  String word, ipa, meaning, status; // status: learning | known
+  WordEntry(this.word, this.ipa, this.meaning, this.status);
+  Map<String, dynamic> toJson() => {'w': word, 'i': ipa, 'm': meaning, 's': status};
+  factory WordEntry.fromJson(Map<String, dynamic> j) => WordEntry(j['w'], j['i'] ?? '', j['m'] ?? '', j['s']);
+}
+
+class AppState extends ChangeNotifier {
+  late SharedPreferences prefs;
+  List<Book> books = [];
+  Map<String, int> positions = {};
+  Map<String, WordEntry> words = {};
+  Map<String, String> ipa = {};
+  Map<String, String> cache = {};
+  String? lastBook;
+  double speed = 1.0;
+  double fontSize = 19;
+  bool ready = false;
+
+  Future<void> init() async {
+    prefs = await SharedPreferences.getInstance();
+    final cat = jsonDecode(await rootBundle.loadString('assets/catalog.json')) as List;
+    books = cat.map((e) => Book.fromJson(e as Map<String, dynamic>)).toList();
+    for (final s in prefs.getStringList('uploads') ?? []) {
+      books.add(Book.fromJson(jsonDecode(s)));
+    }
+    positions = Map<String, int>.from(jsonDecode(prefs.getString('pos') ?? '{}'));
+    final ws = jsonDecode(prefs.getString('words') ?? '[]') as List;
+    for (final w in ws) { final e = WordEntry.fromJson(w); words[e.word] = e; }
+    cache = Map<String, String>.from(jsonDecode(prefs.getString('cache') ?? '{}'));
+    lastBook = prefs.getString('last');
+    speed = prefs.getDouble('speed') ?? 1.0;
+    fontSize = prefs.getDouble('fs') ?? 19;
+    ready = true;
+    notifyListeners();
+    _loadIpa();
+  }
+
+  Future<void> _loadIpa() async {
+    try {
+      final d = await rootBundle.load('assets/ipa.txt.gz');
+      final txt = utf8.decode(gzip.decode(d.buffer.asUint8List()));
+      final m = <String, String>{};
+      for (final l in txt.split('\n')) {
+        final i = l.indexOf('\t');
+        if (i > 0) m[l.substring(0, i)] = l.substring(i + 1);
+      }
+      ipa = m;
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  String ipaOf(String w) {
+    final k = normWord(w);
+    final v = ipa[k];
+    if (v != null) return '/$v/';
+    for (final suf in ['s', 'es', 'ed', 'd', 'ing']) {
+      if (k.endsWith(suf) && k.length > suf.length + 2) {
+        final b = ipa[k.substring(0, k.length - suf.length)];
+        if (b != null) return '/$b/';
+      }
+    }
+    return '';
+  }
+
+  Future<List<String>> loadParas(Book b) async {
+    if (b.upload) {
+      final t = await File(b.path!).readAsString();
+      return t.split('\n').where((s) => s.trim().isNotEmpty).toList();
+    }
+    final d = await rootBundle.load('assets/books/${b.id}.gz');
+    final t = utf8.decode(gzip.decode(d.buffer.asUint8List()));
+    return t.split('\n').where((s) => s.trim().isNotEmpty).toList();
+  }
+
+  int posOf(String id) => positions[id] ?? 0;
+  void setPos(String id, int p) {
+    positions[id] = p;
+    lastBook = id;
+    prefs.setString('pos', jsonEncode(positions));
+    prefs.setString('last', id);
+  }
+
+  void setSpeed(double s) { speed = s; prefs.setDouble('speed', s); notifyListeners(); }
+  void setFont(double s) { fontSize = s; prefs.setDouble('fs', s); notifyListeners(); }
+
+  void _saveWords() => prefs.setString('words', jsonEncode(words.values.map((e) => e.toJson()).toList()));
+  void mark(String word, String ipaS, String meaning, String status) {
+    words[word] = WordEntry(word, ipaS, meaning, status);
+    _saveWords();
+    notifyListeners();
+  }
+  void removeWord(String w) { words.remove(w); _saveWords(); notifyListeners(); }
+  bool isKnown(String w) => words[normWord(w)]?.status == 'known';
+  List<WordEntry> byStatus(String s) => words.values.where((e) => e.status == s).toList();
+
+  Future<String> translate(String word) async {
+    final k = normWord(word);
+    if (cache.containsKey(k)) return cache[k]!;
+    try {
+      final r = await http
+          .get(Uri.parse('https://api.mymemory.translated.net/get?q=${Uri.encodeQueryComponent(k)}&langpair=en|ar'))
+          .timeout(const Duration(seconds: 12));
+      final j = jsonDecode(utf8.decode(r.bodyBytes));
+      var t = (j['responseData']['translatedText'] ?? '').toString();
+      t = t.replaceAll(RegExp(r'[\u200e\u200f\u202a-\u202e]'), '').trim();
+      if (t.isEmpty) return 'لا توجد ترجمة';
+      cache[k] = t;
+      prefs.setString('cache', jsonEncode(cache));
+      return t;
+    } catch (_) {
+      return 'تعذّرت الترجمة، تأكد من الإنترنت';
+    }
+  }
+
+  static const ch = MethodChannel('readlearn/pdf');
+  Future<String> importPdf(String path, String name) async {
+    final dir = await getApplicationDocumentsDirectory();
+    final id = 'u${DateTime.now().millisecondsSinceEpoch}';
+    final raw = '${dir.path}/$id.raw';
+    await ch.invokeMethod('extract', {'path': path, 'out': raw});
+    final paras = cleanText(await File(raw).readAsString());
+    await File(raw).delete();
+    final n = paras.where((p) => !p.startsWith('# ')).fold<int>(0, (a, p) => a + p.split(' ').length);
+    if (n < 150) throw 'هذا الملف لا يحتوي نصاً قابلاً للقراءة (ربما صور ممسوحة). جرّب PDF نصي.';
+    final f = '${dir.path}/$id.txt';
+    await File(f).writeAsString(paras.join('\n'));
+    final title = name.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
+    final b = Book(id, title, 'ملفي', 'كتبي', 'My books', '', '', 'مرفوع من الجهاز', n, true, f);
+    books.insert(0, b);
+    prefs.setStringList('uploads', books.where((x) => x.upload).map((x) => jsonEncode(x.toJson())).toList());
+    notifyListeners();
+    return id;
+  }
+
+  void deleteUpload(Book b) {
+    books.remove(b);
+    try { File(b.path!).deleteSync(); } catch (_) {}
+    prefs.setStringList('uploads', books.where((x) => x.upload).map((x) => jsonEncode(x.toJson())).toList());
+    notifyListeners();
+  }
+}
+
+class Speaker {
+  final FlutterTts tts = FlutterTts();
+  void Function(int start, int end)? onWord;
+  VoidCallback? onDone;
+  bool _inited = false;
+  Future<void> init() async {
+    if (_inited) return;
+    _inited = true;
+    await tts.setLanguage('en-US');
+    tts.setProgressHandler((text, start, end, word) { onWord?.call(start, end); });
+    tts.setCompletionHandler(() { onDone?.call(); });
+    tts.setErrorHandler((m) {});
+  }
+  Future<void> speak(String t, double speed) async {
+    await init();
+    await tts.setSpeechRate((0.5 * speed).clamp(0.2, 0.9));
+    await tts.speak(t);
+  }
+  Future<void> stop() async { await tts.stop(); }
+}

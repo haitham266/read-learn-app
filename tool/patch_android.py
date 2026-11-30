@@ -1,0 +1,66 @@
+import re, os
+man = 'android/app/src/main/AndroidManifest.xml'
+t = open(man, encoding='utf8').read()
+t = t.replace('<application', '<uses-permission android:name="android.permission.INTERNET"/>\n    <application', 1)
+t = re.sub(r'android:label="[^"]*"', 'android:label="اقرأ وتعلّم"', t, count=1)
+q = '<queries><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries>'
+if '<queries>' in t:
+    t = t.replace('<queries>', '<queries><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>', 1)
+else:
+    t = t.replace('</manifest>', '    ' + q + '\n</manifest>')
+open(man, 'w', encoding='utf8').write(t)
+
+g = 'android/app/build.gradle.kts'
+s = open(g, encoding='utf8').read()
+s += '\ndependencies {\n    implementation("com.tom-roush:pdfbox-android:2.0.27.0")\n}\n'
+open(g, 'w', encoding='utf8').write(s)
+
+d = 'android/app/src/main/kotlin/com/haitham/readlearn'
+os.makedirs(d, exist_ok=True)
+open(d + '/MainActivity.kt', 'w', encoding='utf8').write('''package com.haitham.readlearn
+
+import android.os.Handler
+import android.os.Looper
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.text.PDFTextStripper
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+
+class MainActivity : FlutterActivity() {
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        PDFBoxResourceLoader.init(applicationContext)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "readlearn/pdf").setMethodCallHandler { call, result ->
+            if (call.method == "extract") {
+                val path = call.argument<String>("path")!!
+                val out = call.argument<String>("out")!!
+                Thread {
+                    try {
+                        val doc = PDDocument.load(File(path))
+                        val n = doc.numberOfPages
+                        val w = File(out).bufferedWriter()
+                        var p = 1
+                        while (p <= n) {
+                            val e = minOf(p + 14, n)
+                            val st = PDFTextStripper()
+                            st.startPage = p
+                            st.endPage = e
+                            st.pageEnd = "\\u000c"
+                            w.write(st.getText(doc))
+                            p = e + 1
+                        }
+                        w.close()
+                        doc.close()
+                        Handler(Looper.getMainLooper()).post { result.success(n) }
+                    } catch (ex: Throwable) {
+                        Handler(Looper.getMainLooper()).post { result.error("pdf", ex.toString(), null) }
+                    }
+                }.start()
+            } else result.notImplemented()
+        }
+    }
+}
+''')

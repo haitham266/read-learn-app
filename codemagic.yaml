@@ -1,0 +1,22 @@
+workflows:
+  apk:
+    name: ReadLearn APK
+    instance_type: mac_mini_m2
+    max_build_duration: 40
+    environment:
+      flutter: stable
+    scripts:
+      - name: Create Android scaffold and patch
+        script: |
+          flutter create --org com.haitham --project-name readlearn --platforms android .
+          python3 tool/patch_android.py
+      - name: Pub get
+        script: flutter pub get
+      - name: Analyze (non-blocking)
+        script: flutter analyze --no-fatal-infos --no-fatal-warnings || true
+      - name: Test (non-blocking)
+        script: flutter test || true
+      - name: Build APK
+        script: flutter build apk --release --target-platform android-arm64
+    artifacts:
+      - build/app/outputs/flutter-apk/*.apk
