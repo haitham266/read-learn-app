@@ -292,6 +292,59 @@ class _ReaderState extends State<ReaderScreen> {
     if (was && mounted) play();
   }
 
+  Future<void> _pickVoice() async {
+    final was = playing;
+    if (was) await pause();
+    final vs = await sp.voices();
+    if (!mounted) return;
+    await showModalBottomSheet(
+      context: context,
+      backgroundColor: C.card,
+      isScrollControlled: true,
+      useSafeArea: true,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(26))),
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: SafeArea(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 18, 20, 6),
+              child: Text('اختر صوت القراءة', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: C.tealDark)),
+            ),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Text('اضغط على صوت لتجربته. الأصوات التي فيها network أوضح وأطبع عادة. إذا القائمة قصيرة: إعدادات الجوال > تحويل النص إلى كلام > نزّل أصوات إنجليزية.', style: TextStyle(fontSize: 12, color: C.muted)),
+            ),
+            if (vs.isEmpty)
+              const Padding(padding: EdgeInsets.all(24), child: Text('ما لقيت أصوات إنجليزية مثبتة. ثبّت Speech Services by Google.', textAlign: TextAlign.center))
+            else
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: vs.length,
+                  itemBuilder: (c, i) {
+                    final v = vs[i];
+                    return ListTile(
+                      title: Directionality(textDirection: TextDirection.ltr, child: Text(v['name']!, style: const TextStyle(fontSize: 14))),
+                      subtitle: Directionality(textDirection: TextDirection.ltr, child: Text(v['locale']!, style: const TextStyle(fontSize: 12))),
+                      trailing: const Icon(Icons.play_circle_outline, color: C.teal),
+                      onTap: () async {
+                        await sp.stop();
+                        await sp.setVoice(v['name']!, v['locale']!);
+                        await sp.speak('Good morning. This is how I will read your book, clearly and naturally.', s.speed);
+                      },
+                    );
+                  },
+                ),
+              ),
+          ]),
+        ),
+      ),
+    );
+    await sp.stop();
+    if (was && mounted) play();
+  }
+
   int get newCount {
     if (paras.isEmpty) return 0;
     final seen = <String>{};
@@ -304,11 +357,12 @@ class _ReaderState extends State<ReaderScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final speeds = [0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.2];
+    final speeds = [0.6, 0.7, 0.8, 0.85, 0.9, 1.0, 1.1];
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.book.title, maxLines: 1, overflow: TextOverflow.ellipsis, textDirection: TextDirection.ltr, style: const TextStyle(fontFamily: _enFont, fontSize: 15, fontWeight: FontWeight.bold)),
         actions: [
+          IconButton(tooltip: 'الصوت', icon: const Icon(Icons.record_voice_over_outlined), onPressed: _pickVoice),
           IconButton(icon: const Icon(Icons.text_decrease), onPressed: () => s.setFont((s.fontSize - 1).clamp(14, 30))),
           IconButton(icon: const Icon(Icons.text_increase), onPressed: () => s.setFont((s.fontSize + 1).clamp(14, 30))),
         ],

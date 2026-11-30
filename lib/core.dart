@@ -135,7 +135,7 @@ class AppState extends ChangeNotifier {
   Map<String, String> ipa = {};
   Map<String, String> cache = {};
   String? lastBook;
-  double speed = 0.7;
+  double speed = 0.85;
   double fontSize = 19;
   bool ready = false;
 
@@ -151,7 +151,7 @@ class AppState extends ChangeNotifier {
     for (final w in ws) { final e = WordEntry.fromJson(w); words[e.word] = e; }
     cache = Map<String, String>.from(jsonDecode(prefs.getString('cache') ?? '{}'));
     lastBook = prefs.getString('last');
-    speed = prefs.getDouble('speed2') ?? 0.7;
+    speed = prefs.getDouble('speed3') ?? 0.85;
     fontSize = prefs.getDouble('fs') ?? 19;
     ready = true;
     notifyListeners();
@@ -203,7 +203,7 @@ class AppState extends ChangeNotifier {
     prefs.setString('last', id);
   }
 
-  void setSpeed(double s) { speed = s; prefs.setDouble('speed2', s); notifyListeners(); }
+  void setSpeed(double s) { speed = s; prefs.setDouble('speed3', s); notifyListeners(); }
   void setFont(double s) { fontSize = s; prefs.setDouble('fs', s); notifyListeners(); }
 
   void _saveWords() => prefs.setString('words', jsonEncode(words.values.map((e) => e.toJson()).toList()));
@@ -317,11 +317,63 @@ class Speaker {
   Future<void> init() async {
     if (_inited) return;
     _inited = true;
+    try {
+      final engines = await tts.getEngines;
+      if (engines is List && engines.contains('com.google.android.tts')) {
+        await tts.setEngine('com.google.android.tts');
+      }
+    } catch (_) {}
     await tts.setLanguage('en-US');
+    try {
+      final p = await SharedPreferences.getInstance();
+      final n = p.getString('voice_name');
+      final l = p.getString('voice_locale');
+      if (n != null && l != null) await tts.setVoice({'name': n, 'locale': l});
+    } catch (_) {}
+    await tts.setPitch(1.0);
     tts.setProgressHandler((text, start, end, word) { onWord?.call(start + base, end + base); });
     tts.setCompletionHandler(() { onDone?.call(); });
     tts.setErrorHandler((m) {});
   }
+
+  /// English voices installed on the phone, best first (network/high quality first).
+  Future<List<Map<String, String>>> voices() async {
+    await init();
+    final out = <Map<String, String>>[];
+    try {
+      final v = await tts.getVoices;
+      if (v is List) {
+        for (final e in v) {
+          if (e is! Map) continue;
+          final name = (e['name'] ?? '').toString();
+          final loc = (e['locale'] ?? '').toString();
+          if (!loc.toLowerCase().startsWith('en')) continue;
+          out.add({'name': name, 'locale': loc, 'features': (e['features'] ?? '').toString(), 'quality': (e['quality'] ?? '').toString()});
+        }
+      }
+    } catch (_) {}
+    int score(Map<String, String> m) {
+      final n = m['name']!.toLowerCase();
+      var s = 0;
+      if (n.contains('network')) s += 100;
+      if (n.contains('neural') || n.contains('wavenet')) s += 50;
+      if (m['locale']!.toLowerCase().replaceAll('_', '-') == 'en-us') s += 20;
+      if (m['locale']!.toLowerCase().replaceAll('_', '-') == 'en-gb') s += 10;
+      if (n.contains('local')) s -= 5;
+      return s;
+    }
+    out.sort((a, b) => score(b).compareTo(score(a)));
+    return out;
+  }
+
+  Future<void> setVoice(String name, String locale) async {
+    await init();
+    await tts.setVoice({'name': name, 'locale': locale});
+    final p = await SharedPreferences.getInstance();
+    await p.setString('voice_name', name);
+    await p.setString('voice_locale', locale);
+  }
+
   /// Speaks [t] starting at character [from]. speed 1.0 = normal voice speed.
   Future<void> speak(String t, double speed, {int from = 0}) async {
     await init();
