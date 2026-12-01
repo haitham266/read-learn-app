@@ -4,6 +4,9 @@ t = open(man, encoding='utf8').read()
 if 'android.permission.INTERNET' not in t:
     t = re.sub(r'(<manifest[^>]*>)', r'\1\n    <uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>', t, count=1)
 assert 'android.permission.INTERNET' in t
+if 'android.permission.RECORD_AUDIO' not in t:
+    t = t.replace('<uses-permission android:name="android.permission.INTERNET"/>', '<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO"/>', 1)
+assert 'android.permission.RECORD_AUDIO' in t
 t = re.sub(r'android:label="[^"]*"', 'android:label="اقرأ وتعلّم"', t, count=1)
 q = '<queries><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries>'
 if '<queries>' in t:

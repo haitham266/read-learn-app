@@ -140,6 +140,7 @@ class AppState extends ChangeNotifier {
   double cal = 18; // speech weight-units per second at speed 1.0, learned from the real voice
   bool showTr = false;
   bool ready = false;
+  String geminiKey = '';
 
   Future<void> init() async {
     prefs = await SharedPreferences.getInstance();
@@ -157,6 +158,7 @@ class AppState extends ChangeNotifier {
     fontSize = prefs.getDouble('fs') ?? 19;
     cal = prefs.getDouble('cal') ?? 18;
     showTr = prefs.getBool('showtr') ?? false;
+    geminiKey = prefs.getString('gemini_key') ?? '';
     ready = true;
     notifyListeners();
     _loadIpa();
@@ -211,6 +213,9 @@ class AppState extends ChangeNotifier {
   void setShowTr(bool v) { showTr = v; prefs.setBool('showtr', v); notifyListeners(); }
   void setCal(double v) { cal = v.clamp(8, 40).toDouble(); prefs.setDouble('cal', cal); }
   void setFont(double s) { fontSize = s; prefs.setDouble('fs', s); notifyListeners(); }
+
+  /// Gemini API key for the voice tutor. Stored on the phone only.
+  void setGeminiKey(String k) { geminiKey = k; prefs.setString('gemini_key', k); notifyListeners(); }
 
   void _saveWords() => prefs.setString('words', jsonEncode(words.values.map((e) => e.toJson()).toList()));
   void mark(String word, String ipaS, String meaning, String status) {

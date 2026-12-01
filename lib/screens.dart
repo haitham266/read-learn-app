@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'core.dart';
+import 'tutor.dart';
 
 const _enFont = 'NotoSerif';
 
@@ -83,8 +84,9 @@ class _LibraryState extends State<LibraryScreen> {
                 const SizedBox(height: 4),
                 const Text('يقرأ لك الكتاب بالإنجليزية، واضغط أي كلمة لترى نطقها ومعناها بالعربي.', style: TextStyle(color: Color(0xFFE6F0EE), height: 1.5)),
                 const SizedBox(height: 12),
-                Row(children: [
+                Wrap(spacing: 8, runSpacing: 8, children: [
                   _pill('كلماتي (${s.words.length})', Icons.bookmark_outline, () => Navigator.push(context, MaterialPageRoute(builder: (_) => WordsScreen(state: s)))),
+                  _pill('تحدث مع المعلّم', Icons.mic, () => Navigator.push(context, MaterialPageRoute(builder: (_) => TutorScreen(state: s)))),
                 ]),
               ]),
             ),
