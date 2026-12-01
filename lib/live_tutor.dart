@@ -202,7 +202,7 @@ class _LiveTutorState extends State<LiveTutorScreen> {
     var changed = false;
     if (ev.audioBytes.isNotEmpty) {
       try {
-        FlutterPcmSound.feed(Uint8List.fromList(ev.audioBytes));
+        FlutterPcmSound.feed(PcmArrayInt16(bytes: Uint8List.fromList(ev.audioBytes).buffer.asByteData()));
       } catch (_) {}
       if (!tutorTalking) {
         tutorTalking = true;
