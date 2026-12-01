@@ -138,6 +138,7 @@ class AppState extends ChangeNotifier {
   double speed = 0.85;
   double fontSize = 19;
   double cal = 18; // speech weight-units per second at speed 1.0, learned from the real voice
+  bool showTr = false;
   bool ready = false;
 
   Future<void> init() async {
@@ -155,6 +156,7 @@ class AppState extends ChangeNotifier {
     speed = prefs.getDouble('speed3') ?? 0.85;
     fontSize = prefs.getDouble('fs') ?? 19;
     cal = prefs.getDouble('cal') ?? 18;
+    showTr = prefs.getBool('showtr') ?? false;
     ready = true;
     notifyListeners();
     _loadIpa();
@@ -206,6 +208,7 @@ class AppState extends ChangeNotifier {
   }
 
   void setSpeed(double s) { speed = s; prefs.setDouble('speed3', s); notifyListeners(); }
+  void setShowTr(bool v) { showTr = v; prefs.setBool('showtr', v); notifyListeners(); }
   void setCal(double v) { cal = v.clamp(8, 40).toDouble(); prefs.setDouble('cal', cal); }
   void setFont(double s) { fontSize = s; prefs.setDouble('fs', s); notifyListeners(); }
 
@@ -281,6 +284,106 @@ class AppState extends ChangeNotifier {
     cache[k] = res;
     prefs.setString('cache', jsonEncode(cache));
     return res;
+  }
+
+  final Map<String, String> _sentCache = {};
+  /// Arabic translation of a whole sentence (Google, then MyMemory). null on failure.
+  Future<String?> translateText(String text) async {
+    final q0 = text.trim();
+    if (q0.isEmpty) return '';
+    if (_sentCache.containsKey(q0)) return _sentCache[q0];
+    final q = Uri.encodeQueryComponent(q0);
+    String? res;
+    try {
+      final r = await http
+          .get(Uri.parse('https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=ar&dt=t&q=$q'),
+              headers: {'User-Agent': 'Mozilla/5.0'})
+          .timeout(const Duration(seconds: 10));
+      if (r.statusCode == 200) {
+        final j = jsonDecode(utf8.decode(r.bodyBytes)) as List;
+        var m = '';
+        for (final seg in (j[0] as List)) { m += (seg[0] ?? '').toString(); }
+        m = _clean(m);
+        if (m.isNotEmpty) res = m;
+      }
+    } catch (_) {}
+    if (res == null) {
+      try {
+        final r = await http
+            .get(Uri.parse('https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=en&tl=ar&q=$q'))
+            .timeout(const Duration(seconds: 10));
+        if (r.statusCode == 200) {
+          final j = jsonDecode(utf8.decode(r.bodyBytes));
+          final t = _clean((j is List ? (j[0] is List ? j[0][0] : j[0]) : '').toString());
+          if (t.isNotEmpty) res = t;
+        }
+      } catch (_) {}
+    }
+    if (res == null && q0.length <= 480) {
+      try {
+        final r = await http
+            .get(Uri.parse('https://api.mymemory.translated.net/get?q=$q&langpair=en|ar'))
+            .timeout(const Duration(seconds: 10));
+        final j = jsonDecode(utf8.decode(r.bodyBytes));
+        final t = _clean((j['responseData']['translatedText'] ?? '').toString());
+        if (t.isNotEmpty) res = t;
+      } catch (_) {}
+    }
+    if (res != null) _sentCache[q0] = res;
+    return res;
+  }
+
+  final Map<String, List<List<String>>> _exCache = {};
+  /// Up to 3 example sentences [english, arabic]. Tatoeba (human translated, CC BY 2.0 FR),
+  /// then sentences from the open book itself (translated on the fly).
+  Future<List<List<String>>> examples(String word, List<String> paras) async {
+    final k = normWord(word);
+    if (_exCache.containsKey(k)) return _exCache[k]!;
+    final out = <List<String>>[];
+    try {
+      final r = await http
+          .get(Uri.parse('https://tatoeba.org/en/api_v0/search?from=eng&to=ara&query=${Uri.encodeQueryComponent(k)}&orphans=no&unapproved=no&sort=relevance'))
+          .timeout(const Duration(seconds: 10));
+      if (r.statusCode == 200) {
+        final j = jsonDecode(utf8.decode(r.bodyBytes));
+        final cand = <List<String>>[];
+        for (final e in (j['results'] as List)) {
+          final en = (e['text'] ?? '').toString();
+          String ar = '';
+          for (final g in (e['translations'] as List? ?? [])) {
+            for (final t in (g is List ? g : [g])) {
+              if (ar.isEmpty && t is Map && t['lang'] == 'ara') ar = (t['text'] ?? '').toString();
+            }
+          }
+          if (en.isNotEmpty && ar.isNotEmpty && RegExp('\\b${RegExp.escape(k)}', caseSensitive: false).hasMatch(en)) cand.add([en, ar]);
+        }
+        cand.sort((a, b) => a[0].length.compareTo(b[0].length));
+        final short = cand.where((x) => x[0].length <= 90).toList();
+        out.addAll((short.length >= 3 ? short : cand).take(3));
+      }
+    } catch (_) {}
+    if (out.length < 3) {
+      final re = RegExp('\\b${RegExp.escape(k)}\\b', caseSensitive: false);
+      final have = out.map((x) => x[0]).toSet();
+      final found = <String>[];
+      for (final p in paras) {
+        if (found.length >= 3 - out.length) break;
+        if (!re.hasMatch(p)) continue;
+        final t = p.startsWith('# ') ? p.substring(2) : p;
+        for (final sMatch in t.split(RegExp(r'(?<=[.!?])\s+'))) {
+          if (re.hasMatch(sMatch) && sMatch.length >= 25 && sMatch.length <= 170 && !have.contains(sMatch)) {
+            found.add(sMatch);
+            break;
+          }
+        }
+      }
+      for (final f in found) {
+        final ar = await translateText(f) ?? '';
+        out.add([f, ar]);
+      }
+    }
+    _exCache[k] = out;
+    return out;
   }
 
   static const ch = MethodChannel('readlearn/pdf');

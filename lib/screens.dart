@@ -301,6 +301,7 @@ class _ReaderState extends State<ReaderScreen> {
   double segDur = 1;
   List<_Tok> toks = [];
   Timer? tick;
+  String trFor = '', trText = '';
 
   @override
   void initState() {
@@ -322,6 +323,63 @@ class _ReaderState extends State<ReaderScreen> {
   }
 
   String _plain(String t) => t.startsWith('# ') ? t.substring(2) : t;
+
+  String _curSentence() {
+    if (paras.isEmpty) return '';
+    final t = _plain(paras[idx]);
+    final rs = splitSentences(t);
+    if (rs.isEmpty) return t;
+    final cur = ss >= 0 ? ss : resumeAt;
+    var k = 0;
+    for (var i = 0; i < rs.length; i++) { if (cur >= rs[i][0]) k = i; }
+    return t.substring(rs[k][0], rs[k][1]).trim();
+  }
+
+  void _updateTr() {
+    if (!mounted || !s.showTr) return;
+    final txt = _curSentence();
+    if (txt.isEmpty || txt == trFor) return;
+    trFor = txt;
+    setState(() => trText = '');
+    s.translateText(txt).then((r) {
+      if (!mounted || trFor != txt) return;
+      setState(() => trText = r ?? 'تعذّرت ترجمة الجملة، تأكد من الإنترنت');
+    });
+  }
+
+  void jumpSentence(int dir) {
+    if (paras.isEmpty) return;
+    final t = _plain(paras[idx]);
+    final rs = splitSentences(t);
+    final cur = ss >= 0 ? ss : resumeAt;
+    var k = 0;
+    for (var i = 0; i < rs.length; i++) { if (cur >= rs[i][0]) k = i; }
+    var np = idx;
+    var from = 0;
+    final nk = k + dir;
+    if (nk < 0) {
+      if (idx == 0) { from = 0; }
+      else {
+        np = idx - 1;
+        final r2 = splitSentences(_plain(paras[np]));
+        from = r2.isEmpty ? 0 : r2.last[0];
+      }
+    } else if (nk >= rs.length) {
+      if (idx + 1 >= paras.length) return;
+      np = idx + 1;
+      from = 0;
+    } else {
+      from = rs[nk][0];
+    }
+    resumeAt = from;
+    final rr = splitSentences(_plain(paras[np]));
+    var a = -1, b = -1;
+    for (final r in rr) { if (from >= r[0] && from < r[1]) { a = r[0]; b = r[1]; } }
+    setState(() { idx = np; hs = -1; he = -1; ss = a; se = b; });
+    s.setPos(widget.book.id, np);
+    if (ctl.isAttached) ctl.scrollTo(index: np, duration: const Duration(milliseconds: 300), alignment: 0.05);
+    if (playing) { play(); } else { _updateTr(); }
+  }
 
   void _fill() {
     // keep about 6 sentences queued ahead so the voice never pauses between paragraphs
@@ -354,6 +412,7 @@ class _ReaderState extends State<ReaderScreen> {
     setState(() { playing = true; hs = -1; he = -1; ss = -1; se = -1; });
     await sp.setRate(s.speed);
     _fill();
+    _updateTr();
     tick = Timer.periodic(const Duration(milliseconds: 90), (_) => _tick());
   }
 
@@ -385,6 +444,7 @@ class _ReaderState extends State<ReaderScreen> {
       he = toks.isEmpty ? -1 : toks.first.e;
     });
     _fill();
+    _updateTr();
   }
 
   void _onDone() {
@@ -448,7 +508,7 @@ class _ReaderState extends State<ReaderScreen> {
       isScrollControlled: true,
       useSafeArea: true,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(26))),
-      builder: (_) => Directionality(textDirection: TextDirection.rtl, child: WordCard(state: s, word: w, speaker: sp)),
+      builder: (_) => Directionality(textDirection: TextDirection.rtl, child: WordCard(state: s, word: w, speaker: sp, paras: paras)),
     );
     if (was && mounted) play();
   }
@@ -523,6 +583,11 @@ class _ReaderState extends State<ReaderScreen> {
       appBar: AppBar(
         title: Text(widget.book.title, maxLines: 1, overflow: TextOverflow.ellipsis, textDirection: TextDirection.ltr, style: const TextStyle(fontFamily: _enFont, fontSize: 15, fontWeight: FontWeight.bold)),
         actions: [
+          IconButton(
+            tooltip: 'ترجمة الجملة',
+            icon: Icon(Icons.translate, color: s.showTr ? C.gold : null),
+            onPressed: () { s.setShowTr(!s.showTr); _updateTr(); },
+          ),
           IconButton(tooltip: 'الصوت', icon: const Icon(Icons.record_voice_over_outlined), onPressed: _pickVoice),
           IconButton(icon: const Icon(Icons.text_decrease), onPressed: () => s.setFont((s.fontSize - 1).clamp(14, 30))),
           IconButton(icon: const Icon(Icons.text_increase), onPressed: () => s.setFont((s.fontSize + 1).clamp(14, 30))),
@@ -564,6 +629,18 @@ class _ReaderState extends State<ReaderScreen> {
                   ),
                 ),
               ),
+              if (s.showTr)
+                Container(
+                  width: double.infinity,
+                  constraints: const BoxConstraints(maxHeight: 130),
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                  decoration: const BoxDecoration(color: C.goldSoft),
+                  child: SingleChildScrollView(
+                    child: trText.isEmpty
+                        ? const Center(child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)))
+                        : Text(trText, textAlign: TextAlign.right, style: const TextStyle(fontSize: 17, height: 1.6, color: C.tealDark, fontWeight: FontWeight.w600)),
+                  ),
+                ),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 decoration: const BoxDecoration(color: C.card, border: Border(top: BorderSide(color: C.line))),
@@ -594,7 +671,7 @@ class _ReaderState extends State<ReaderScreen> {
                       color: C.teal,
                       onPressed: () { resumeAt = 0; play(); },
                     ),
-                    IconButton(icon: const Icon(Icons.skip_next, size: 30), color: C.teal, onPressed: () => goTo(idx + 1)),
+                    IconButton(icon: const Icon(Icons.skip_next, size: 30), color: C.teal, tooltip: 'الجملة التالية', onPressed: () => jumpSentence(1)),
                     InkWell(
                       onTap: () => playing ? pause() : play(),
                       child: Container(
@@ -603,7 +680,7 @@ class _ReaderState extends State<ReaderScreen> {
                         child: Icon(playing ? Icons.pause : Icons.play_arrow, color: Colors.white, size: 34),
                       ),
                     ),
-                    IconButton(icon: const Icon(Icons.skip_previous, size: 30), color: C.teal, onPressed: () => goTo(idx - 1)),
+                    IconButton(icon: const Icon(Icons.skip_previous, size: 30), color: C.teal, tooltip: 'الجملة السابقة', onPressed: () => jumpSentence(-1)),
                     IconButton(icon: const Icon(Icons.bookmark_outline), color: C.teal, onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => WordsScreen(state: s)))),
                   ]),
                 ),
@@ -685,7 +762,8 @@ class WordCard extends StatefulWidget {
   final AppState state;
   final String word;
   final Speaker speaker;
-  const WordCard({super.key, required this.state, required this.word, required this.speaker});
+  final List<String> paras;
+  const WordCard({super.key, required this.state, required this.word, required this.speaker, this.paras = const []});
   @override
   State<WordCard> createState() => _WordCardState();
 }
@@ -694,6 +772,7 @@ class _WordCardState extends State<WordCard> {
   String meaning = '';
   bool loading = true;
   bool failed = false;
+  List<List<String>>? exs;
   late final String w = normWord(widget.word);
 
   @override
@@ -702,6 +781,7 @@ class _WordCardState extends State<WordCard> {
     final e = widget.state.words[w];
     if (e != null && e.meaning.isNotEmpty) { meaning = e.meaning; loading = false; }
     else { _fetch(); }
+    widget.state.examples(w, widget.paras).then((x) { if (mounted) setState(() => exs = x); });
   }
 
   void _fetch() {
@@ -758,6 +838,28 @@ class _WordCardState extends State<WordCard> {
                       ],
                     ]),
         ),
+        const SizedBox(height: 14),
+        Align(alignment: Alignment.centerRight, child: Text('أمثلة', style: TextStyle(fontWeight: FontWeight.bold, color: C.teal, fontSize: 15))),
+        const SizedBox(height: 6),
+        if (exs == null)
+          const Padding(padding: EdgeInsets.all(8), child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)))
+        else if (exs!.isEmpty)
+          const Align(alignment: Alignment.centerRight, child: Text('ما لقيت أمثلة لهذه الكلمة.', style: TextStyle(color: C.muted)))
+        else
+          for (final e in exs!)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(color: C.paper, borderRadius: BorderRadius.circular(12)),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Directionality(textDirection: TextDirection.ltr, child: Text(e[0], style: const TextStyle(fontFamily: _enFont, fontSize: 15, color: C.ink, height: 1.5))),
+                if (e[1].isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Align(alignment: Alignment.centerRight, child: Text(e[1], textAlign: TextAlign.right, style: const TextStyle(fontSize: 14, color: C.muted, height: 1.5))),
+                ],
+              ]),
+            ),
         const SizedBox(height: 18),
         Row(children: [
           Expanded(child: FilledButton(
@@ -917,7 +1019,7 @@ class AboutScreen extends StatelessWidget {
       body: ListView(padding: const EdgeInsets.all(16), children: [
         const Text('اقرأ وتعلّم تطبيق مجاني لتعلّم الإنجليزية من القراءة. الكتب المرفقة كلها كتب مفتوحة الترخيص، وتبقى حقوقها لأصحابها حسب الترخيص المذكور لكل كتاب.', style: TextStyle(height: 1.7)),
         const SizedBox(height: 10),
-        const Text('الترجمة تتم عبر خدمة MyMemory (تحتاج إنترنت). النطق بالرموز (IPA) من قاموس CMU Pronouncing Dictionary. القراءة الصوتية من محرك الجهاز.', style: TextStyle(height: 1.7, color: C.muted)),
+        const Text('الترجمة تتم عبر خدمة MyMemory (تحتاج إنترنت). النطق بالرموز (IPA) من قاموس CMU Pronouncing Dictionary. القراءة الصوتية من محرك الجهاز. الجمل المثالية من مشروع Tatoeba (ترخيص CC BY 2.0 FR) أو من الكتب نفسها.', style: TextStyle(height: 1.7, color: C.muted)),
         const SizedBox(height: 16),
         const Text('الكتب والتراخيص', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17, color: C.teal)),
         for (final b in bs)
