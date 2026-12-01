@@ -154,6 +154,7 @@ class _TutorState extends State<TutorScreen> {
   bool handsFree = true;
   bool sttReady = false;
   bool _disposed = false;
+  String _localeId = 'en_US';
 
   String get key => widget.state.geminiKey;
 
@@ -181,10 +182,60 @@ class _TutorState extends State<TutorScreen> {
 
   Future<void> _initStt() async {
     try {
-      final ok = await _stt.initialize(onError: (_) {});
+      final ok = await _stt.initialize(onError: _onSttError);
+      if (ok) {
+        try {
+          final locs = await _stt.locales();
+          final ids = locs.map((l) => l.localeId).toList();
+          if (ids.contains('en_US')) {
+            _localeId = 'en_US';
+          } else {
+            final en = ids.where((i) => i.toLowerCase().startsWith('en')).toList();
+            if (en.isNotEmpty) _localeId = en.first;
+          }
+        } catch (_) {}
+      }
       if (mounted) setState(() => sttReady = ok);
     } catch (_) {
       if (mounted) setState(() => sttReady = false);
+    }
+  }
+
+  void _onSttError(dynamic e) {
+    if (_disposed) return;
+    final m = (e is Object ? e.toString() : '').toLowerCase();
+    String msg;
+    if (m.contains('permission')) {
+      msg = 'الميكروفون غير مسموح. اسمح له من إعدادات التطبيق ثم حاول مرة أخرى.';
+    } else if (m.contains('network')) {
+      msg = 'التعرّف على الكلام يحتاج إنترنت. تحقق من الاتصال وحاول مرة أخرى.';
+    } else if (m.contains('language')) {
+      msg = 'هذا الهاتف لا يدعم التعرّف على الإنجليزية. حدّث تطبيق Google من متجر Play.';
+    } else if (m.contains('no_match') || m.contains('speech_timeout')) {
+      msg = 'ما سمعت شي واضح. اضغط المايك وحاول مرة أخرى.';
+    } else {
+      msg = 'توقف التعرّف على الكلام. اضغط المايك وحاول مرة أخرى.';
+    }
+    if (phase == TutorPhase.listening) {
+      setState(() {
+        phase = TutorPhase.idle;
+        error = msg;
+      });
+    }
+  }
+
+  void _onSttStatus(String status) {
+    if (_disposed || phase != TutorPhase.listening) return;
+    if (status == 'notListening' || status == 'done') {
+      final said = live.trim();
+      if (said.isNotEmpty) {
+        _send(said);
+      } else {
+        setState(() {
+          phase = TutorPhase.idle;
+          error = 'ما سمعت شي واضح. اضغط المايك وتكلم بصوت واضح.';
+        });
+      }
     }
   }
 
@@ -192,7 +243,7 @@ class _TutorState extends State<TutorScreen> {
     if (phase == TutorPhase.listening || phase == TutorPhase.thinking || phase == TutorPhase.speaking) return;
     if (!sttReady) await _initStt();
     if (!sttReady) {
-      setState(() => error = 'التعرّف على الكلام غير متاح على هذا الهاتف.');
+      setState(() => error = 'التعرّف على الكلام غير متاح على هذا الهاتف. حدّث أو ثبّت تطبيق Google من متجر Play ثم أعد المحاولة.');
       return;
     }
     setState(() {
@@ -201,9 +252,10 @@ class _TutorState extends State<TutorScreen> {
       error = null;
     });
     await _stt.listen(
-      localeId: 'en_US',
+      localeId: _localeId,
       listenFor: const Duration(seconds: 30),
       pauseFor: const Duration(seconds: 4),
+      onStatus: _onSttStatus,
       onResult: (r) {
         if (!mounted) return;
         setState(() => live = r.recognizedWords);
