@@ -21,6 +21,8 @@ open(man, 'w', encoding='utf8').write(t)
 
 g = 'android/app/build.gradle.kts'
 s = open(g, encoding='utf8').read()
+if 'minSdk = flutter.minSdkVersion' in s:
+    s = s.replace('minSdk = flutter.minSdkVersion', 'minSdk = 23')
 s += '\ndependencies {\n    implementation("com.tom-roush:pdfbox-android:2.0.27.0")\n}\n'
 open(g, 'w', encoding='utf8').write(s)
 

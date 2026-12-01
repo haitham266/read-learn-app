@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:readlearn/screens.dart';
 import 'package:readlearn/core.dart';
 import 'package:readlearn/tutor.dart' show parseTutorReply, tutorErrorForStatus, tutorModel, tutorModelFallback;
+import 'package:readlearn/live_tutor.dart' show liveSetupMessage, liveAudioChunk, parseLiveEvent, liveModel;
 
 void main() {
   test('cleaner keeps paragraphs and drops page numbers', () {
@@ -23,6 +24,7 @@ void main() {
   });
 
   tutorTests();
+  liveTests();
 }
 
 
@@ -48,5 +50,36 @@ void tutorTests() {
     expect(tutorErrorForStatus(403), contains('مفتاح'));
     expect(tutorErrorForStatus(500), contains('الإنترنت'));
     expect(tutorModel, isNot(tutorModelFallback));
+  });
+}
+
+
+void liveTests() {
+  test('live setup message targets the model and asks for audio', () {
+    final m = liveSetupMessage(liveModel, 'SYS');
+    final s = m['setup'] as Map;
+    expect(s['model'], 'models/$liveModel');
+    expect((s['generationConfig'] as Map)['responseModalities'], ['AUDIO']);
+    expect(((s['systemInstruction'] as Map)['parts'] as List).first['text'], 'SYS');
+  });
+
+  test('live audio chunk wraps pcm base64', () {
+    final m = liveAudioChunk('QUJD');
+    final c = ((m['realtimeInput'] as Map)['mediaChunks'] as List).first as Map;
+    expect(c['mimeType'], contains('audio/pcm'));
+    expect(c['data'], 'QUJD');
+  });
+
+  test('live event parser reads audio, transcripts and errors', () {
+    final audio = parseLiveEvent('{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"QUJD"}}]},"outputTranscription":{"text":"Hi "},"inputTranscription":{"text":"hello"},"turnComplete":false}}');
+    expect(audio.audioBytes, [65, 66, 67]);
+    expect(audio.tutorText, 'Hi ');
+    expect(audio.userText, 'hello');
+    expect(audio.turnComplete, false);
+    final err = parseLiveEvent('{"error":{"code":429,"message":"quota exceeded"}}');
+    expect(err.error, contains('429'));
+    final junk = parseLiveEvent('not json');
+    expect(junk.error, isNull);
+    expect(junk.audioBytes, isEmpty);
   });
 }

@@ -7,6 +7,7 @@ import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'package:url_launcher/url_launcher.dart';
 
 import 'core.dart';
+import 'live_tutor.dart';
 
 /// Primary brain for the voice tutor. Free tier on Gemini API (as of Dec 2026).
 const tutorModel = 'gemini-3.5-flash-lite';
@@ -329,6 +330,11 @@ class _TutorState extends State<TutorScreen> {
       appBar: AppBar(
         title: const Text('المعلّم الصوتي', style: TextStyle(fontWeight: FontWeight.bold)),
         actions: [
+          IconButton(
+            tooltip: 'مكالمة حية (تجريبية)',
+            icon: const Icon(Icons.call),
+            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => LiveTutorScreen(state: widget.state))),
+          ),
           if (key.isNotEmpty)
             IconButton(
               tooltip: 'تغيير مفتاح Gemini',
