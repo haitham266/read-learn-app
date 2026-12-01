@@ -3,6 +3,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'core.dart';
 import 'tutor.dart';
 
@@ -1019,6 +1020,26 @@ class AboutScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: const Text('عن التطبيق والتراخيص', style: TextStyle(fontWeight: FontWeight.bold))),
       body: ListView(padding: const EdgeInsets.all(16), children: [
+        InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () => launchUrl(Uri.parse('https://wa.me/967775130005'), mode: LaunchMode.externalApplication),
+          child: Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(color: C.card, borderRadius: BorderRadius.circular(12), border: Border.all(color: C.line)),
+            child: Row(children: [
+              const Icon(Icons.chat, color: C.teal),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Text('هيثم العريفي - برمجة وتصميم', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                  const SizedBox(height: 4),
+                  Directionality(textDirection: TextDirection.ltr, child: const Text('+967 775 130 005 (واتساب)', style: TextStyle(color: C.teal, fontWeight: FontWeight.bold))),
+                ]),
+              ),
+            ]),
+          ),
+        ),
+        const SizedBox(height: 14),
         const Text('اقرأ وتعلّم تطبيق مجاني لتعلّم الإنجليزية من القراءة. الكتب المرفقة كلها كتب مفتوحة الترخيص، وتبقى حقوقها لأصحابها حسب الترخيص المذكور لكل كتاب.', style: TextStyle(height: 1.7)),
         const SizedBox(height: 10),
         const Text('الترجمة تتم عبر خدمة MyMemory (تحتاج إنترنت). النطق بالرموز (IPA) من قاموس CMU Pronouncing Dictionary. القراءة الصوتية من محرك الجهاز. الجمل المثالية من مشروع Tatoeba (ترخيص CC BY 2.0 FR) أو من الكتب نفسها.', style: TextStyle(height: 1.7, color: C.muted)),
