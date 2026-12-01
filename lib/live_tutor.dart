@@ -129,6 +129,7 @@ class _LiveTutorState extends State<LiveTutorScreen> {
   String status = '';
   String? error;
   bool tutorTalking = false;
+  DateTime _micMuteUntil = DateTime.fromMillisecondsSinceEpoch(0);
   final List<String> lines = []; // interleaved transcript: "أنت: ..." / "المعلّم: ..."
   String _userLine = '';
   String _tutorLine = '';
@@ -163,8 +164,10 @@ class _LiveTutorState extends State<LiveTutorScreen> {
       ws.sink.add(jsonEncode(liveSetupMessage(liveModel, liveSystemPrompt)));
       _wsSub = ws.stream.listen(_onWsData, onError: (_) => _onWsClosed(true), onDone: () => _onWsClosed(false));
       await FlutterPcmSound.setup(sampleRate: 24000, channelCount: 1);
-      final stream = await _rec.startStream(const RecordConfig(encoder: AudioEncoder.pcm16bits, sampleRate: 16000, numChannels: 1));
+      final stream = await _rec.startStream(const RecordConfig(encoder: AudioEncoder.pcm16bits, sampleRate: 16000, numChannels: 1, echoCancel: true, noiseSuppress: true, autoGain: true));
       _micSub = stream.listen((chunk) {
+        // Do not send the mic while the tutor's voice plays (stops the tutor hearing itself).
+        if (tutorTalking || DateTime.now().isBefore(_micMuteUntil)) return;
         try {
           _ws?.sink.add(jsonEncode(liveAudioChunk(base64Encode(chunk))));
         } catch (_) {}
@@ -218,10 +221,12 @@ class _LiveTutorState extends State<LiveTutorScreen> {
       changed = true;
     }
     if (ev.interrupted) {
+      _micMuteUntil = DateTime.now().add(const Duration(milliseconds: 900));
       tutorTalking = false;
       changed = true;
     }
     if (ev.turnComplete) {
+      _micMuteUntil = DateTime.now().add(const Duration(milliseconds: 1200));
       if (_userLine.trim().isNotEmpty) lines.add('أنت: ${_userLine.trim()}');
       if (_tutorLine.trim().isNotEmpty) lines.add('المعلّم: ${_tutorLine.trim()}');
       _userLine = '';

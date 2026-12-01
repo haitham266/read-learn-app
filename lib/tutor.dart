@@ -291,14 +291,40 @@ class _TutorState extends State<TutorScreen> {
 
   bool get hasKey => widget.state.hasTutorKey;
 
+  DateTime _echoGuardUntil = DateTime.fromMillisecondsSinceEpoch(0);
+  String _lastReply = '';
+  bool get _guarded => DateTime.now().isBefore(_echoGuardUntil);
+
+  void _relistenSoon() {
+    if (!handsFree) return;
+    Future.delayed(const Duration(milliseconds: 850), () {
+      if (!_disposed && mounted && handsFree && phase == TutorPhase.idle) _listen();
+    });
+  }
+
+  static List<String> _words(String t) =>
+      RegExp(r"[a-z']+").allMatches(t.toLowerCase()).map((m) => m.group(0)!).toList();
+
+  /// True when what the mic heard is (nearly) the tutor's own last reply.
+  bool _looksLikeEcho(String said) {
+    if (_lastReply.isEmpty) return false;
+    final sw = _words(said);
+    if (sw.length < 3) return false;
+    final rw = _words(_lastReply).toSet();
+    final hit = sw.where(rw.contains).length;
+    return hit / sw.length >= 0.8;
+  }
+
   @override
   void initState() {
     super.initState();
     _speaker.onDone = () {
       if (_disposed) return;
       if (phase == TutorPhase.speaking) {
+        // Keep the mic closed a little after the voice ends so its tail is not heard.
+        _echoGuardUntil = DateTime.now().add(const Duration(milliseconds: 800));
         setState(() => phase = TutorPhase.idle);
-        if (handsFree) _listen();
+        _relistenSoon();
       }
     };
     if (hasKey) _initStt();
@@ -358,7 +384,7 @@ class _TutorState extends State<TutorScreen> {
   }
 
   void _onSttStatus(String status) {
-    if (_disposed || phase != TutorPhase.listening) return;
+    if (_disposed || phase != TutorPhase.listening || _guarded) return;
     if (status == 'notListening' || status == 'done') {
       final said = live.trim();
       if (said.isNotEmpty) {
@@ -379,6 +405,7 @@ class _TutorState extends State<TutorScreen> {
       setState(() => error = 'التعرّف على الكلام غير متاح على هذا الهاتف. حدّث أو ثبّت تطبيق Google من متجر Play ثم أعد المحاولة.');
       return;
     }
+    _echoGuardUntil = DateTime.fromMillisecondsSinceEpoch(0);
     setState(() {
       phase = TutorPhase.listening;
       live = '';
@@ -389,7 +416,7 @@ class _TutorState extends State<TutorScreen> {
       listenFor: const Duration(seconds: 30),
       pauseFor: const Duration(seconds: 4),
       onResult: (r) {
-        if (!mounted) return;
+        if (!mounted || _guarded) return;
         setState(() => live = r.recognizedWords);
         if (r.finalResult && r.recognizedWords.trim().isNotEmpty) {
           _send(r.recognizedWords.trim());
@@ -399,6 +426,7 @@ class _TutorState extends State<TutorScreen> {
   }
 
   Future<void> _stopAll() async {
+    _echoGuardUntil = DateTime.fromMillisecondsSinceEpoch(0);
     await _stt.stop();
     await _speaker.stop();
     if (mounted) setState(() => phase = TutorPhase.idle);
@@ -406,6 +434,13 @@ class _TutorState extends State<TutorScreen> {
 
   Future<void> _send(String text) async {
     await _stt.stop();
+    if (_looksLikeEcho(text)) {
+      // The mic picked up the tutor's own voice: ignore it and listen again.
+      if (mounted) setState(() { phase = TutorPhase.idle; live = ''; });
+      _echoGuardUntil = DateTime.now().add(const Duration(milliseconds: 500));
+      _relistenSoon();
+      return;
+    }
     setState(() {
       msgs.add(_Msg(true, text));
       phase = TutorPhase.thinking;
@@ -433,6 +468,8 @@ class _TutorState extends State<TutorScreen> {
         phase = TutorPhase.speaking;
       });
       _scrollDown();
+      _lastReply = turn.reply;
+      _echoGuardUntil = DateTime.now().add(const Duration(minutes: 5));
       await _speaker.speak(turn.reply, 1.0);
     } on TutorAllFailed catch (e) {
       if (!mounted) return;
