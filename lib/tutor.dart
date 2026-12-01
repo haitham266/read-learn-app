@@ -91,7 +91,11 @@ Future<String> _callGemini(String key, String model, List<Map<String, dynamic>> 
   final j = jsonDecode(res.body);
   final candidates = j is Map ? j['candidates'] as List? : null;
   final first = (candidates != null && candidates.isNotEmpty) ? candidates.first : null;
-  final parts = (first is Map ? first['content']?['parts'] : null) as List? ?? [];
+  var parts = const <dynamic>[];
+  if (first is Map) {
+    final content = first['content'];
+    if (content is Map && content['parts'] is List) parts = content['parts'] as List<dynamic>;
+  }
   final buf = StringBuffer();
   for (final p in parts) {
     if (p is Map && p['text'] is String) buf.write(p['text']);
