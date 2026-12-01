@@ -183,7 +183,7 @@ class _TutorState extends State<TutorScreen> {
 
   Future<void> _initStt() async {
     try {
-      final ok = await _stt.initialize(onError: _onSttError);
+      final ok = await _stt.initialize(onError: _onSttError, onStatus: _onSttStatus);
       if (ok) {
         try {
           final locs = await _stt.locales();
@@ -256,7 +256,6 @@ class _TutorState extends State<TutorScreen> {
       localeId: _localeId,
       listenFor: const Duration(seconds: 30),
       pauseFor: const Duration(seconds: 4),
-      onStatus: _onSttStatus,
       onResult: (r) {
         if (!mounted) return;
         setState(() => live = r.recognizedWords);
