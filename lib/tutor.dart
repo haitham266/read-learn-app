@@ -60,7 +60,7 @@ String tutorErrorForStatus(int status) {
     return 'وصلنا للحد المجاني لهذا اليوم أو لهذه الدقيقة. انتظر قليلاً ثم حاول مرة أخرى؛ الحد اليومي يتجدد كل ليلة بتوقيت المحيط الهادئ.';
   }
   if (status == 400 || status == 401 || status == 403) {
-    return 'مفتاح Gemini غير مقبول. راجع المفتاح في إعدادات المعلّم (انسخه من AI Studio بدقة).';
+    return 'المفتاح غير مقبول. راجع المفاتيح في إعدادات المعلّم (انسخ المفتاح بدقة).';
   }
   return 'تعذّر الوصول إلى المعلّم الآن. تحقق من الإنترنت وحاول مرة أخرى.';
 }
@@ -112,19 +112,151 @@ Future<String> _callGemini(String key, String model, List<Map<String, dynamic>> 
   return t;
 }
 
-/// Asks the tutor, trying [tutorModel] first and [tutorModelFallback] on 404.
-Future<TutorTurn> askTutor(String key, List<Map<String, dynamic>> history, String userText) async {
-  String raw;
-  try {
-    raw = await _callGemini(key, tutorModel, history, userText);
-  } on TutorHttpError catch (e) {
-    if (e.status == 404) {
-      raw = await _callGemini(key, tutorModelFallback, history, userText);
-    } else {
-      rethrow;
+class TutorAllFailed implements Exception {
+  final String message;
+  const TutorAllFailed(this.message);
+}
+
+/// Name of the provider that answered the last turn (shown under the reply).
+String lastTutorProvider = '';
+
+class TutorProvider {
+  final String id;
+  final String name;
+  final String hint;
+  final Uri keyUrl;
+  const TutorProvider(this.id, this.name, this.hint, this.keyUrl);
+}
+
+final tutorProviders = <TutorProvider>[
+  TutorProvider('gemini', 'Google Gemini', 'AIza...', Uri.parse('https://aistudio.google.com/apikey')),
+  TutorProvider('groq', 'Groq', 'gsk_...', Uri.parse('https://console.groq.com/keys')),
+  TutorProvider('openrouter', 'OpenRouter', 'sk-or-...', Uri.parse('https://openrouter.ai/settings/keys')),
+  TutorProvider('cohere', 'Cohere (تجريبي مجاني)', 'مفتاح Trial', Uri.parse('https://dashboard.cohere.com/api-keys')),
+];
+
+final Map<String, DateTime> _cooldown = {};
+final Map<String, String> _cooldownKey = {};
+
+String _stripThink(String t) => t.replaceAll(RegExp(r'<think>[\s\S]*?</think>'), '').trim();
+
+List<Map<String, String>> _chatMessages(List<Map<String, dynamic>> history, String userText) {
+  final out = <Map<String, String>>[
+    {'role': 'system', 'content': tutorSystemPrompt}
+  ];
+  for (final h in history) {
+    final parts = h['parts'];
+    final text = (parts is List && parts.isNotEmpty && parts.first is Map) ? (parts.first['text'] ?? '').toString() : '';
+    if (text.isEmpty) continue;
+    out.add({'role': h['role'] == 'model' ? 'assistant' : 'user', 'content': text});
+  }
+  out.add({'role': 'user', 'content': userText});
+  return out;
+}
+
+Future<String> _callOpenAiStyle(String url, String key, Map<String, dynamic> extra, List<Map<String, dynamic>> history, String userText) async {
+  final body = jsonEncode({'temperature': 0.7, ...extra, 'messages': _chatMessages(history, userText)});
+  final res = await http
+      .post(Uri.parse(url), headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer $key'}, body: body)
+      .timeout(const Duration(seconds: 25));
+  if (res.statusCode != 200) throw TutorHttpError(res.statusCode);
+  final j = jsonDecode(utf8.decode(res.bodyBytes));
+  final choices = j is Map ? j['choices'] as List? : null;
+  final msg = (choices != null && choices.isNotEmpty && choices.first is Map) ? choices.first['message'] : null;
+  final t = _stripThink(msg is Map ? (msg['content'] ?? '').toString() : '');
+  if (t.isEmpty) throw const TutorHttpError(0);
+  return t;
+}
+
+Future<String> _callCohere(String key, String model, List<Map<String, dynamic>> history, String userText) async {
+  final body = jsonEncode({'model': model, 'temperature': 0.7, 'max_tokens': 300, 'messages': _chatMessages(history, userText)});
+  final res = await http
+      .post(Uri.parse('https://api.cohere.com/v2/chat'), headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer $key'}, body: body)
+      .timeout(const Duration(seconds: 25));
+  if (res.statusCode != 200) throw TutorHttpError(res.statusCode);
+  final j = jsonDecode(utf8.decode(res.bodyBytes));
+  final content = (j is Map && j['message'] is Map) ? j['message']['content'] : null;
+  final buf = StringBuffer();
+  if (content is List) {
+    for (final c in content) {
+      if (c is Map && c['type'] == 'text' && c['text'] is String) buf.write(c['text']);
     }
   }
-  return parseTutorReply(raw);
+  final t = _stripThink(buf.toString());
+  if (t.isEmpty) throw const TutorHttpError(0);
+  return t;
+}
+
+/// Runs one provider, trying its own model fallbacks on 400/404.
+Future<String> _runProvider(String id, String key, List<Map<String, dynamic>> history, String userText) async {
+  Future<String> tryModels(List<Future<String> Function()> calls) async {
+    Object? last;
+    for (final c in calls) {
+      try {
+        return await c();
+      } on TutorHttpError catch (e) {
+        last = e;
+        if (e.status != 404 && e.status != 400) rethrow;
+      }
+    }
+    throw last ?? const TutorHttpError(0);
+  }
+
+  switch (id) {
+    case 'gemini':
+      return tryModels([
+        () => _callGemini(key, tutorModel, history, userText),
+        () => _callGemini(key, tutorModelFallback, history, userText),
+      ]);
+    case 'groq':
+      return tryModels([
+        () => _callOpenAiStyle('https://api.groq.com/openai/v1/chat/completions', key, {'model': 'openai/gpt-oss-20b', 'max_tokens': 700, 'reasoning_effort': 'low'}, history, userText),
+        () => _callOpenAiStyle('https://api.groq.com/openai/v1/chat/completions', key, {'model': 'openai/gpt-oss-120b', 'max_tokens': 700, 'reasoning_effort': 'low'}, history, userText),
+      ]);
+    case 'openrouter':
+      return tryModels([
+        () => _callOpenAiStyle('https://openrouter.ai/api/v1/chat/completions', key, {'model': 'openrouter/free', 'max_tokens': 400}, history, userText),
+      ]);
+    case 'cohere':
+      return tryModels([
+        () => _callCohere(key, 'command-a-plus-05-2026', history, userText),
+        () => _callCohere(key, 'command-a-03-2025', history, userText),
+      ]);
+  }
+  throw const TutorHttpError(0);
+}
+
+/// Asks the tutor. Tries every provider that has a key, in order, and moves
+/// straight to the next one on any failure (bad key, quota, network, empty reply).
+Future<TutorTurn> askTutor(AppState st, List<Map<String, dynamic>> history, String userText) async {
+  final keys = <String, String>{'gemini': st.geminiKey, ...st.provKeys};
+  final order = tutorProviders.where((p) => (keys[p.id] ?? '').isNotEmpty).toList();
+  // Providers that failed recently go last, so a dead one does not slow every turn.
+  final now = DateTime.now();
+  bool cooling(TutorProvider p) => _cooldown[p.id] != null && _cooldown[p.id]!.isAfter(now) && _cooldownKey[p.id] == keys[p.id];
+  final ready = order.where((p) => !cooling(p)).toList();
+  final waiting = order.where(cooling).toList();
+  final tryOrder = [...ready, ...waiting];
+  Object? lastErr;
+  var tried = 0;
+  for (final p in tryOrder) {
+    tried++;
+    try {
+      final raw = await _runProvider(p.id, keys[p.id]!, history, userText);
+      _cooldown.remove(p.id);
+      lastTutorProvider = p.name;
+      return parseTutorReply(raw);
+    } catch (e) {
+      lastErr = e;
+      final st2 = e is TutorHttpError ? e.status : -1;
+      final mins = (st2 == 401 || st2 == 403 || st2 == 400) ? 60 : (st2 == 429 || st2 == 402) ? 10 : 1;
+      _cooldown[p.id] = DateTime.now().add(Duration(minutes: mins));
+      _cooldownKey[p.id] = keys[p.id] ?? '';
+    }
+  }
+  if (tried == 0) throw const TutorAllFailed('أضف مفتاحاً واحداً على الأقل في إعدادات المعلّم.');
+  if (tried == 1 && lastErr is TutorHttpError) throw lastErr;
+  throw const TutorAllFailed('كل المفاتيح المحفوظة فشلت الآن (حد يومي أو مفتاح غير صحيح أو لا يوجد إنترنت). أضف مفتاح مزوّد آخر أو حاول بعد قليل.');
 }
 
 enum TutorPhase { idle, listening, thinking, speaking }
@@ -157,7 +289,7 @@ class _TutorState extends State<TutorScreen> {
   bool _disposed = false;
   String _localeId = 'en_US';
 
-  String get key => widget.state.geminiKey;
+  bool get hasKey => widget.state.hasTutorKey;
 
   @override
   void initState() {
@@ -169,7 +301,7 @@ class _TutorState extends State<TutorScreen> {
         if (handsFree) _listen();
       }
     };
-    if (key.isNotEmpty) _initStt();
+    if (hasKey) _initStt();
   }
 
   @override
@@ -281,7 +413,7 @@ class _TutorState extends State<TutorScreen> {
     });
     _scrollDown();
     try {
-      final turn = await askTutor(key, history, text);
+      final turn = await askTutor(widget.state, history, text);
       if (!mounted) return;
       history.add({
         'role': 'user',
@@ -302,6 +434,12 @@ class _TutorState extends State<TutorScreen> {
       });
       _scrollDown();
       await _speaker.speak(turn.reply, 1.0);
+    } on TutorAllFailed catch (e) {
+      if (!mounted) return;
+      setState(() {
+        error = e.message;
+        phase = TutorPhase.idle;
+      });
     } on TutorHttpError catch (e) {
       if (!mounted) return;
       setState(() {
@@ -334,93 +472,115 @@ class _TutorState extends State<TutorScreen> {
             icon: const Icon(Icons.call),
             onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => LiveTutorScreen(state: widget.state))),
           ),
-          if (key.isNotEmpty)
+          if (hasKey)
             IconButton(
-              tooltip: 'تغيير مفتاح Gemini',
+              tooltip: 'مفاتيح المعلّم',
               icon: const Icon(Icons.key),
               onPressed: () => _showKeySheet(),
             ),
         ],
       ),
-      body: key.isEmpty ? _keySetup() : _chat(),
+      body: !hasKey ? _keySetup() : _chat(),
     );
   }
 
+  Map<String, TextEditingController> _keyControllers() {
+    final st = widget.state;
+    return {
+      for (final p in tutorProviders) p.id: TextEditingController(text: p.id == 'gemini' ? st.geminiKey : (st.provKeys[p.id] ?? '')),
+    };
+  }
+
+  void _saveKeys(Map<String, TextEditingController> cs) {
+    final st = widget.state;
+    for (final p in tutorProviders) {
+      final v = cs[p.id]!.text.trim();
+      if (p.id == 'gemini') {
+        st.setGeminiKey(v);
+      } else {
+        st.setProviderKey(p.id, v);
+      }
+    }
+    if (hasKey) _initStt();
+  }
+
+  List<Widget> _keyFields(Map<String, TextEditingController> cs) {
+    return [
+      for (final p in tutorProviders) ...[
+        Row(children: [
+          Expanded(child: Text(p.name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15))),
+          TextButton.icon(
+            icon: const Icon(Icons.open_in_new, size: 18),
+            label: const Text('احصل على مفتاح مجاني'),
+            onPressed: () => launchUrl(p.keyUrl, mode: LaunchMode.externalApplication),
+          ),
+        ]),
+        TextField(
+          controller: cs[p.id],
+          textDirection: TextDirection.ltr,
+          decoration: InputDecoration(hintText: p.hint, border: const OutlineInputBorder(), isDense: true),
+        ),
+        const SizedBox(height: 12),
+      ],
+      const Text(
+        'يكفي مفتاح واحد. إذا حطيت أكثر من مفتاح، ينتقل المعلّم فوراً للمفتاح التالي لو انتهى حد الأول أو فشل، وتستمر المحادثة بدون توقف. المكالمة الحية (زر الهاتف) تعمل بمفتاح Google Gemini فقط. المفاتيح تبقى محفوظة على هاتفك فقط. الحدود المجانية تتغير وقد تستخدم الخدمات المجانية محادثاتك لتحسين نماذجها.',
+        style: TextStyle(fontSize: 12, color: Colors.grey, height: 1.6),
+      ),
+    ];
+  }
+
   Future<void> _showKeySheet() async {
-    final c = TextEditingController(text: key);
+    final cs = _keyControllers();
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(ctx).viewInsets.bottom + 16),
-        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          const Text('مفتاح Gemini (AI Studio)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
-          const SizedBox(height: 8),
-          TextField(
-            controller: c,
-            textDirection: TextDirection.ltr,
-            decoration: const InputDecoration(hintText: 'AIza...', border: OutlineInputBorder()),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(ctx).viewInsets.bottom + 16),
+          child: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              const Text('مفاتيح المعلّم', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
+              const SizedBox(height: 10),
+              ..._keyFields(cs),
+              const SizedBox(height: 12),
+              FilledButton(
+                onPressed: () {
+                  _saveKeys(cs);
+                  Navigator.pop(ctx);
+                  setState(() {});
+                },
+                child: const Text('حفظ'),
+              ),
+            ]),
           ),
-          const SizedBox(height: 8),
-          OutlinedButton.icon(
-            icon: const Icon(Icons.open_in_new),
-            label: const Text('احصل على مفتاح مجاني'),
-            onPressed: openAiStudioKeyPage,
-          ),
-          const SizedBox(height: 12),
-          FilledButton(
-            onPressed: () {
-              widget.state.setGeminiKey(c.text.trim());
-              if (key.isNotEmpty) _initStt();
-              Navigator.pop(ctx);
-              setState(() {});
-            },
-            child: const Text('حفظ'),
-          ),
-        ]),
+        ),
       ),
     );
     if (mounted) setState(() {});
   }
 
   Widget _keySetup() {
-    final c = TextEditingController();
+    final cs = _keyControllers();
     return ListView(padding: const EdgeInsets.all(20), children: [
       const Icon(Icons.record_voice_over, size: 64, color: C.teal),
       const SizedBox(height: 12),
       const Text('تحدث بالإنجليزية مع معلّم ذكي', textAlign: TextAlign.center, style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
       const SizedBox(height: 10),
       const Text(
-        'يتكلم معك بالإنجليزية، يصحح أخطاءك بلطف، ويسألك أسئلة بسيطة. مجاني عبر Google Gemini، لكن يحتاج مفتاحاً مجانياً خاصاً بك (يبقى محفوظاً على هاتفك فقط).',
+        'يتكلم معك بالإنجليزية، يصحح أخطاءك بلطف، ويسألك أسئلة بسيطة. مجاني، لكن يحتاج مفتاحاً مجانياً خاصاً بك من أحد المزوّدين أدناه (يبقى محفوظاً على هاتفك فقط).',
         style: TextStyle(height: 1.6),
       ),
-      const SizedBox(height: 10),
-      const Text('الخطوات:', style: TextStyle(fontWeight: FontWeight.bold)),
-      const Text('١) اضغط زر "احصل على مفتاح مجاني" وسجّل دخولك بحساب Google.\n٢) اضغط "Create API key" وانسخ المفتاح.\n٣) ارجع هنا والصقه.', style: TextStyle(height: 1.6)),
-      const SizedBox(height: 10),
-      OutlinedButton.icon(
-        icon: const Icon(Icons.open_in_new),
-        label: const Text('احصل على مفتاح مجاني'),
-        onPressed: openAiStudioKeyPage,
-      ),
       const SizedBox(height: 14),
-      TextField(
-        controller: c,
-        textDirection: TextDirection.ltr,
-        decoration: const InputDecoration(labelText: 'مفتاح Gemini', hintText: 'AIza...', border: OutlineInputBorder()),
-      ),
+      ..._keyFields(cs),
       const SizedBox(height: 12),
       FilledButton.icon(
         icon: const Icon(Icons.mic),
         label: const Text('حفظ وابدأ المحادثة'),
         onPressed: () {
-          widget.state.setGeminiKey(c.text.trim());
-          if (key.isNotEmpty) _initStt();
+          _saveKeys(cs);
           setState(() {});
         },
       ),
-      const SizedBox(height: 10),
-      const Text('ملاحظة: الحد المجاني يومي ويظهر رقمه في حسابك على AI Studio، وقد تستخدم Google المحادثات المجانية لتحسين خدماتها.', style: TextStyle(fontSize: 12, color: Colors.grey)),
     ]);
   }
 

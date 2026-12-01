@@ -141,6 +141,8 @@ class AppState extends ChangeNotifier {
   bool showTr = false;
   bool ready = false;
   String geminiKey = '';
+  /// Keys for the other free tutor providers (openrouter, groq, cohere). Phone only.
+  final Map<String, String> provKeys = {};
 
   Future<void> init() async {
     prefs = await SharedPreferences.getInstance();
@@ -159,6 +161,9 @@ class AppState extends ChangeNotifier {
     cal = prefs.getDouble('cal') ?? 18;
     showTr = prefs.getBool('showtr') ?? false;
     geminiKey = prefs.getString('gemini_key') ?? '';
+    for (final id in const ['openrouter', 'groq', 'cohere']) {
+      provKeys[id] = prefs.getString('key_$id') ?? '';
+    }
     ready = true;
     notifyListeners();
     _loadIpa();
@@ -216,6 +221,8 @@ class AppState extends ChangeNotifier {
 
   /// Gemini API key for the voice tutor. Stored on the phone only.
   void setGeminiKey(String k) { geminiKey = k; prefs.setString('gemini_key', k); notifyListeners(); }
+  void setProviderKey(String id, String k) { provKeys[id] = k; prefs.setString('key_$id', k); notifyListeners(); }
+  bool get hasTutorKey => geminiKey.isNotEmpty || provKeys.values.any((v) => v.isNotEmpty);
 
   void _saveWords() => prefs.setString('words', jsonEncode(words.values.map((e) => e.toJson()).toList()));
   void mark(String word, String ipaS, String meaning, String status) {
