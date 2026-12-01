@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:speech_to_text/speech_to_text.dart' as stt;
+import 'package:url_launcher/url_launcher.dart';
 
 import 'core.dart';
 
@@ -12,6 +13,11 @@ const tutorModel = 'gemini-3.5-flash-lite';
 
 /// Fallback if the primary model name is not found for the key/project.
 const tutorModelFallback = 'gemini-3.1-flash-lite';
+
+/// Where the user creates a free Gemini API key.
+final aiStudioKeyUrl = Uri.parse('https://aistudio.google.com/apikey');
+
+Future<void> openAiStudioKeyPage() => launchUrl(aiStudioKeyUrl, mode: LaunchMode.externalApplication);
 
 const tutorSystemPrompt = 'You are a friendly English tutor for an Arabic-speaking beginner. '
     'Keep every English reply short: one to three simple sentences. '
@@ -299,8 +305,11 @@ class _TutorState extends State<TutorScreen> {
             decoration: const InputDecoration(hintText: 'AIza...', border: OutlineInputBorder()),
           ),
           const SizedBox(height: 8),
-          const SelectableText('انسخ مفتاحك مجاناً من: https://aistudio.google.com/apikey',
-              textDirection: TextDirection.ltr, style: TextStyle(color: C.teal)),
+          OutlinedButton.icon(
+            icon: const Icon(Icons.open_in_new),
+            label: const Text('احصل على مفتاح مجاني'),
+            onPressed: openAiStudioKeyPage,
+          ),
           const SizedBox(height: 12),
           FilledButton(
             onPressed: () {
@@ -330,13 +339,12 @@ class _TutorState extends State<TutorScreen> {
       ),
       const SizedBox(height: 10),
       const Text('الخطوات:', style: TextStyle(fontWeight: FontWeight.bold)),
-      const Text('١) افتح الموقع التالي وسجّل دخولك بحساب Google:\n٢) اضغط "Create API key" وانسخ المفتاح.\n٣) الصقه هنا.', style: TextStyle(height: 1.6)),
-      const SizedBox(height: 6),
-      Container(
-        padding: const EdgeInsets.all(10),
-        decoration: BoxDecoration(color: const Color(0xFFEAF4F2), borderRadius: BorderRadius.circular(10)),
-        child: const SelectableText('https://aistudio.google.com/apikey',
-            textDirection: TextDirection.ltr, textAlign: TextAlign.center, style: TextStyle(color: C.teal, fontWeight: FontWeight.bold)),
+      const Text('١) اضغط زر "احصل على مفتاح مجاني" وسجّل دخولك بحساب Google.\n٢) اضغط "Create API key" وانسخ المفتاح.\n٣) ارجع هنا والصقه.', style: TextStyle(height: 1.6)),
+      const SizedBox(height: 10),
+      OutlinedButton.icon(
+        icon: const Icon(Icons.open_in_new),
+        label: const Text('احصل على مفتاح مجاني'),
+        onPressed: openAiStudioKeyPage,
       ),
       const SizedBox(height: 14),
       TextField(

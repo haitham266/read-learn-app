@@ -13,6 +13,10 @@ if '<queries>' in t:
     t = t.replace('<queries>', '<queries><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>', 1)
 else:
     t = t.replace('</manifest>', '    ' + q + '\n</manifest>')
+v = '<intent><action android:name="android.intent.action.VIEW"/><data android:scheme="https"/></intent>'
+if v not in t:
+    t = t.replace('</queries>', v + '</queries>', 1)
+assert 'android.intent.action.VIEW' in t
 open(man, 'w', encoding='utf8').write(t)
 
 g = 'android/app/build.gradle.kts'
