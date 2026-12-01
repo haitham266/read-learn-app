@@ -210,27 +210,104 @@ class ReaderScreen extends StatefulWidget {
   State<ReaderScreen> createState() => _ReaderState();
 }
 
+class _Unit {
+  final int p, from, to;
+  final String text;
+  final double weight;
+  _Unit(this.p, this.from, this.to, this.text, this.weight);
+}
+
+class _Tok {
+  final int s, e;
+  final double c0, c1;
+  _Tok(this.s, this.e, this.c0, this.c1);
+}
+
+/// Splits paragraph text into sentence-sized ranges [start,end).
+List<List<int>> splitSentences(String t) {
+  final pieces = <List<int>>[];
+  final re = RegExp(r'(?<=[.!?])["”)\]]*\s+(?=[A-Z0-9"“(•])');
+  var a = 0;
+  final cuts = <int>[];
+  for (final m in re.allMatches(t)) { cuts.add(m.end); }
+  cuts.add(t.length);
+  for (final e in cuts) {
+    if (e > a) { pieces.add([a, e]); a = e; }
+  }
+  // split very long sentences at commas / semicolons / colons
+  final out = <List<int>>[];
+  for (final p in pieces) {
+    var a2 = p[0];
+    final b = p[1];
+    while (b - a2 > 190) {
+      var cut = -1;
+      for (var k = a2 + 90; k < a2 + 170 && k < b - 20; k++) {
+        if (t[k] == ',' || t[k] == ';' || t[k] == ':') { cut = k + 1; }
+      }
+      if (cut < 0) {
+        final sp = t.lastIndexOf(' ', a2 + 150);
+        cut = sp > a2 + 40 ? sp + 1 : a2 + 150;
+      }
+      out.add([a2, cut]);
+      a2 = cut;
+    }
+    out.add([a2, b]);
+  }
+  // merge pieces with no letters/digits into the previous one
+  final res = <List<int>>[];
+  for (final p in out) {
+    if (!RegExp(r'[A-Za-z0-9]').hasMatch(t.substring(p[0], p[1]))) {
+      if (res.isNotEmpty) { res.last[1] = p[1]; }
+      continue;
+    }
+    res.add([p[0], p[1]]);
+  }
+  return res;
+}
+
+double _wordWeight(String t, int s, int e) {
+  var w = 0.0;
+  for (var k = s; k < e; k++) {
+    final ch = t.codeUnitAt(k);
+    w += (ch >= 48 && ch <= 57) ? 3.0 : 1.0;
+  }
+  // trailing punctuation adds a pause
+  if (e < t.length) {
+    final p = t[e];
+    if (p == ',') { w += 4; }
+    else if (p == '.' || p == '!' || p == '?') { w += 8; }
+    else if (p == ':' || p == ';') { w += 5; }
+  }
+  return w;
+}
+
 class _ReaderState extends State<ReaderScreen> {
   AppState get s => widget.state;
   List<String> paras = [];
   int idx = 0;
   bool playing = false;
   bool loaded = false;
-  int hs = -1, he = -1;
+  int hs = -1, he = -1; // current word (offsets in the displayed paragraph)
+  int ss = -1, se = -1; // current sentence
   final sp = Speaker();
   final ctl = ItemScrollController();
-  int gen = 0;
   int resumeAt = 0;
+
+  // playback queue
+  List<_Unit> units = [];
+  int startedCount = 0, doneCount = 0;
+  int nextPara = 0;
+  DateTime? segT0;
+  double segDur = 1;
+  List<_Tok> toks = [];
+  Timer? tick;
 
   @override
   void initState() {
     super.initState();
     s.addListener(_r);
-    sp.onWord = (a, b) { if (mounted && playing) setState(() { hs = a; he = b; }); };
-    sp.onDone = () {
-      if (!mounted || !playing) return;
-      if (idx + 1 < paras.length) { goTo(idx + 1, speak: true); } else { setState(() => playing = false); }
-    };
+    sp.onStart = _onStart;
+    sp.onDone = _onDone;
     _load();
   }
 
@@ -246,15 +323,98 @@ class _ReaderState extends State<ReaderScreen> {
 
   String _plain(String t) => t.startsWith('# ') ? t.substring(2) : t;
 
+  void _fill() {
+    // keep about 6 sentences queued ahead so the voice never pauses between paragraphs
+    while (playing && units.length - startedCount < 6 && nextPara < paras.length) {
+      final p = nextPara++;
+      final t = _plain(paras[p]);
+      final first = units.isEmpty;
+      final from0 = first ? resumeAt.clamp(0, t.length).toInt() : 0;
+      for (final r in splitSentences(t)) {
+        if (r[1] <= from0) continue;
+        final a = r[0] < from0 ? from0 : r[0];
+        final txt = t.substring(a, r[1]);
+        final u = _Unit(p, a, r[1], txt, _wordWeight(txt, 0, txt.length) + 6);
+        units.add(u);
+        sp.enqueue(txt);
+      }
+    }
+  }
+
   Future<void> play() async {
     if (paras.isEmpty) return;
+    tick?.cancel();
+    await sp.stop();
+    units = [];
+    startedCount = 0; doneCount = 0;
+    nextPara = idx;
+    segT0 = null;
     final t = _plain(paras[idx]);
     if (resumeAt >= t.length) resumeAt = 0;
-    setState(() { playing = true; hs = resumeAt > 0 ? resumeAt : -1; he = -1; });
-    await sp.speak(t, s.speed, from: resumeAt);
+    setState(() { playing = true; hs = -1; he = -1; ss = -1; se = -1; });
+    await sp.setRate(s.speed);
+    _fill();
+    tick = Timer.periodic(const Duration(milliseconds: 90), (_) => _tick());
+  }
+
+  void _onStart() {
+    if (!mounted || !playing || startedCount >= units.length) return;
+    final u = units[startedCount++];
+    final t = _plain(paras[u.p]);
+    final ws = <_Tok>[];
+    final ms = wordRe.allMatches(t.substring(u.from, u.to)).toList();
+    var total = 0.0;
+    final wts = ms.map((m) => _wordWeight(u.text, m.start, m.end)).toList();
+    for (final w in wts) { total += w; }
+    var acc = 0.0;
+    for (var k = 0; k < ms.length; k++) {
+      ws.add(_Tok(u.from + ms[k].start, u.from + ms[k].end, acc / (total + 6), (acc + wts[k]) / (total + 6)));
+      acc += wts[k];
+    }
+    toks = ws;
+    segT0 = DateTime.now();
+    segDur = (u.weight) / (s.cal * s.speed);
+    if (u.p != idx) {
+      s.setPos(widget.book.id, u.p);
+      if (ctl.isAttached) ctl.scrollTo(index: u.p, duration: const Duration(milliseconds: 350), alignment: 0.05);
+    }
+    setState(() {
+      idx = u.p;
+      ss = u.from; se = u.to;
+      hs = toks.isEmpty ? -1 : toks.first.s;
+      he = toks.isEmpty ? -1 : toks.first.e;
+    });
+    _fill();
+  }
+
+  void _onDone() {
+    if (!mounted || !playing || doneCount >= units.length) return;
+    final u = units[doneCount++];
+    final t0 = segT0;
+    if (t0 != null && doneCount == startedCount && u.weight > 30) {
+      final actual = DateTime.now().difference(t0).inMilliseconds / 1000.0;
+      if (actual > 1.0) {
+        final measured = u.weight / (actual * s.speed);
+        s.setCal(s.cal * 0.7 + measured * 0.3);
+      }
+    }
+    if (doneCount >= units.length && nextPara >= paras.length) {
+      tick?.cancel();
+      setState(() { playing = false; hs = -1; he = -1; ss = -1; se = -1; });
+    }
+  }
+
+  void _tick() {
+    if (!mounted || !playing || segT0 == null || toks.isEmpty) return;
+    final el = DateTime.now().difference(segT0!).inMilliseconds / 1000.0 - 0.12;
+    final f = el / segDur;
+    _Tok cur = toks.first;
+    for (final k in toks) { if (f >= k.c0) { cur = k; } else { break; } }
+    if (cur.s != hs) setState(() { hs = cur.s; he = cur.e; });
   }
 
   Future<void> pause() async {
+    tick?.cancel();
     if (hs >= 0) resumeAt = hs;
     setState(() => playing = false);
     await sp.stop();
@@ -263,7 +423,7 @@ class _ReaderState extends State<ReaderScreen> {
   void goTo(int i, {bool speak = false}) {
     if (i < 0 || i >= paras.length) return;
     resumeAt = 0;
-    setState(() { idx = i; hs = -1; he = -1; });
+    setState(() { idx = i; hs = -1; he = -1; ss = -1; se = -1; });
     s.setPos(widget.book.id, i);
     if (ctl.isAttached) ctl.scrollTo(index: i, duration: const Duration(milliseconds: 350), alignment: 0.05);
     if (speak || playing) play();
@@ -271,8 +431,9 @@ class _ReaderState extends State<ReaderScreen> {
 
   @override
   void dispose() {
+    tick?.cancel();
     s.removeListener(_r);
-    sp.onDone = null; sp.onWord = null;
+    sp.onDone = null; sp.onStart = null;
     sp.stop();
     super.dispose();
   }
@@ -389,11 +550,13 @@ class _ReaderState extends State<ReaderScreen> {
                   itemCount: paras.length,
                   padding: const EdgeInsets.fromLTRB(18, 12, 18, 24),
                   itemBuilder: (c, i) => ParaView(
-                    key: ValueKey('$i-${s.fontSize}-${i == idx ? '$hs' : ''}-${s.words.length}'),
+                    key: ValueKey('$i-${s.fontSize}-${i == idx ? '$hs-$ss' : ''}-${s.words.length}'),
                     text: paras[i],
                     current: i == idx,
                     hs: i == idx ? hs : -1,
                     he: i == idx ? he : -1,
+                    ss: i == idx ? ss : -1,
+                    se: i == idx ? se : -1,
                     fontSize: s.fontSize,
                     state: s,
                     onWord: onWord,
@@ -453,12 +616,12 @@ class _ReaderState extends State<ReaderScreen> {
 class ParaView extends StatefulWidget {
   final String text;
   final bool current;
-  final int hs, he;
+  final int hs, he, ss, se;
   final double fontSize;
   final AppState state;
   final void Function(String) onWord;
   final VoidCallback onTapPara;
-  const ParaView({super.key, required this.text, required this.current, required this.hs, required this.he, required this.fontSize, required this.state, required this.onWord, required this.onTapPara});
+  const ParaView({super.key, required this.text, required this.current, required this.hs, required this.he, this.ss = -1, this.se = -1, required this.fontSize, required this.state, required this.onWord, required this.onTapPara});
   @override
   State<ParaView> createState() => _ParaViewState();
 }
@@ -484,7 +647,8 @@ class _ParaViewState extends State<ParaView> {
     for (final m in wordRe.allMatches(t)) {
       if (m.start > last) spans.add(TextSpan(text: t.substring(last, m.start)));
       final w = m.group(0)!;
-      final hl = widget.hs >= 0 && m.start >= widget.hs - 1 && m.start < widget.he;
+      final hl = widget.hs >= 0 && m.start == widget.hs;
+      final inS = widget.ss >= 0 && m.start >= widget.ss && m.start < widget.se;
       final e = widget.state.words[normWord(w)];
       final rec = TapGestureRecognizer()..onTap = () => widget.onWord(w);
       recs.add(rec);
@@ -492,7 +656,7 @@ class _ParaViewState extends State<ParaView> {
         text: w,
         recognizer: rec,
         style: TextStyle(
-          backgroundColor: hl ? C.goldSoft : (e != null && e.status == 'learning' ? const Color(0x33C98A2B) : null),
+          backgroundColor: hl ? C.goldSoft : (inS ? const Color(0x1A1F5C5B) : (e != null && e.status == 'learning' ? const Color(0x33C98A2B) : null)),
           decoration: e != null && e.status == 'learning' ? TextDecoration.underline : null,
           decorationColor: C.gold,
           color: e != null && e.status == 'known' ? C.muted : null,

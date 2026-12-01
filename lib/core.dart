@@ -137,6 +137,7 @@ class AppState extends ChangeNotifier {
   String? lastBook;
   double speed = 0.85;
   double fontSize = 19;
+  double cal = 18; // speech weight-units per second at speed 1.0, learned from the real voice
   bool ready = false;
 
   Future<void> init() async {
@@ -153,6 +154,7 @@ class AppState extends ChangeNotifier {
     lastBook = prefs.getString('last');
     speed = prefs.getDouble('speed3') ?? 0.85;
     fontSize = prefs.getDouble('fs') ?? 19;
+    cal = prefs.getDouble('cal') ?? 18;
     ready = true;
     notifyListeners();
     _loadIpa();
@@ -204,6 +206,7 @@ class AppState extends ChangeNotifier {
   }
 
   void setSpeed(double s) { speed = s; prefs.setDouble('speed3', s); notifyListeners(); }
+  void setCal(double v) { cal = v.clamp(8, 40).toDouble(); prefs.setDouble('cal', cal); }
   void setFont(double s) { fontSize = s; prefs.setDouble('fs', s); notifyListeners(); }
 
   void _saveWords() => prefs.setString('words', jsonEncode(words.values.map((e) => e.toJson()).toList()));
@@ -312,6 +315,7 @@ class Speaker {
   final FlutterTts tts = FlutterTts();
   void Function(int start, int end)? onWord;
   VoidCallback? onDone;
+  VoidCallback? onStart;
   bool _inited = false;
   int base = 0;
   Future<void> init() async {
@@ -331,7 +335,8 @@ class Speaker {
       if (n != null && l != null) await tts.setVoice({'name': n, 'locale': l});
     } catch (_) {}
     await tts.setPitch(1.0);
-    tts.setProgressHandler((text, start, end, word) { onWord?.call(start + base, end + base); });
+    try { await tts.setQueueMode(1); } catch (_) {}
+    tts.setStartHandler(() { onStart?.call(); });
     tts.setCompletionHandler(() { onDone?.call(); });
     tts.setErrorHandler((m) {});
   }
@@ -381,5 +386,11 @@ class Speaker {
     await tts.setSpeechRate((0.5 * speed).clamp(0.15, 0.9));
     await tts.speak(t.substring(base));
   }
+  /// Sets the rate once, then queues each text (played back to back, no gaps).
+  Future<void> setRate(double speed) async {
+    await init();
+    await tts.setSpeechRate((0.5 * speed).clamp(0.15, 0.9));
+  }
+  Future<void> enqueue(String t) async { await tts.speak(t); }
   Future<void> stop() async { await tts.stop(); }
 }
