@@ -3,6 +3,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'core.dart';
 
 const _enFont = 'NotoSerif';
@@ -1036,6 +1037,26 @@ class AboutScreen extends StatelessWidget {
               ]),
             ),
           ),
+        const SizedBox(height: 20),
+        InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () => launchUrl(Uri.parse('https://wa.me/967775130005'), mode: LaunchMode.externalApplication),
+          child: Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(color: C.card, borderRadius: BorderRadius.circular(12), border: Border.all(color: C.line)),
+            child: Row(children: [
+              const Icon(Icons.chat, color: C.teal),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Text('هيثم العريفي - برمجة وتصميم', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                  const SizedBox(height: 4),
+                  Directionality(textDirection: TextDirection.ltr, child: const Text('+967 775 130 005 (واتساب)', style: TextStyle(color: C.teal, fontWeight: FontWeight.bold))),
+                ]),
+              ),
+            ]),
+          ),
+        ),
       ]),
     );
   }
